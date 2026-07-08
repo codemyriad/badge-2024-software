@@ -16,7 +16,9 @@
 //   - One ctrl-C is often swallowed by the badge's asyncio scheduler: loop
 //     interrupt-and-wait rather than firing a single "\r\x03".
 //   - ctrl-D in raw mode soft-resets WITHOUT running main.py (dark badge).
-//     To restart the firmware: ctrl-B to ">>> ", THEN ctrl-D.
+//     ctrl-D from ">>> " soft-resets AND runs main.py, but a soft reset leaves
+//     hardware half-initialised and can wedge the badge post-flash, so
+//     rebootFirmware() hard-resets with machine.reset() instead (see there).
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -263,18 +265,28 @@ export class ReplClient {
     return dec.decode(out);
   }
 
-  // Leave raw REPL and soft-reset from the FRIENDLY prompt: this re-runs
-  // main.py, so the scheduler + hexpansion manager come back and freshly
-  // flashed hexpansions get mounted and launched.
+  // Leave raw REPL and HARD-reset the badge from the FRIENDLY prompt. A soft
+  // reset (ctrl-D) re-runs main.py but leaves the hardware — I2C mux, AW9523B
+  // GPIO expanders, button IRQs, slot power — in whatever state the
+  // interrupted scheduler left it. We saw that wedge a badge right after a
+  // flash: the freshly launched app drew on screen but the event loop was
+  // frozen, buttons dead, and even a reset-line pulse was ignored; only a
+  // physical power cycle recovered it (see hardware-notes.md). machine.reset()
+  // reboots exactly like that power cycle, so every peripheral re-inits clean
+  // and the hexpansion mounts + launches from a known-good state.
   async rebootFirmware() {
-    await this._write("\r\x02");
+    await this._write("\r\x02"); // ctrl-B -> friendly ">>> "
     await this._readUntil(">>> ", 3000);
-    await this._write("\x04");
+    // Fire and don't await a reply: machine.reset() drops the USB CDC at once,
+    // so the port disconnects instead of printing anything readable here.
     try {
-      await this._readUntil("soft reboot", 2000);
+      await this._write("import machine; machine.reset()\r");
     } catch {
-      /* some builds phrase it differently; the reset already happened */
+      /* the write can lose its race with the CDC vanishing — that's the reset landing */
     }
+    // Let the reset take the port down before the caller closes it, so the
+    // command is actually flushed rather than cut off by port.close().
+    await sleep(200);
   }
 }
 

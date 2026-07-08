@@ -5,8 +5,8 @@
 // flipping a byte: a write-protected ZD24C64A ACKs and silently ignores
 // writes, so only read-back tells the truth) -> user picks a port + format
 // (.py stripped, or .mpy compiled in-browser) -> flash script streams "!J"
-// progress -> soft reset from the friendly REPL so main.py runs again and
-// the badge mounts + launches the new hexpansion.
+// progress -> hard reset (machine.reset()) so the badge reboots clean and
+// mounts + launches the new hexpansion from a known-good state.
 //
 // ?mockserial=1 swaps the real port for src/mockserial.js so all of this is
 // testable in CI without hardware.

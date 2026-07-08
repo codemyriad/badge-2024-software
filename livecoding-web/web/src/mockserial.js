@@ -161,6 +161,15 @@ export function createMockPort() {
       } else {
         emit("\r\n>");
       }
+    } else if (state.mode === "friendly" && text.includes("machine.reset()")) {
+      // Hard reset: the real badge's USB CDC drops instantly and re-enumerates.
+      // Model that as a banner then a disconnect (which surfaces to the client
+      // as "the badge disconnected" from its read loop).
+      state.pending = [];
+      emit("\r\nMPY: hard reset\r\n");
+      try {
+        out?.close();
+      } catch {}
     } else if (text.includes("\x04")) {
       state.pending = [];
       if (state.mode === "friendly") {
