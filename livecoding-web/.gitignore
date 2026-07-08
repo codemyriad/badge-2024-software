@@ -1,0 +1,10 @@
+# regenerable simulator output
+*/_frames/
+_frames/
+__pycache__/
+*.pyc
+
+# web playground build artifacts (regenerable via web/build.sh)
+web/dist/
+web/.cache/
+web/node_modules/
