@@ -37,7 +37,7 @@ tar -xzf "$PYO_TGZ" -C "$DIST/pyodide" --strip-components=1 \
   package/pyodide.mjs package/pyodide.asm.mjs package/pyodide.asm.wasm \
   package/python_stdlib.zip package/pyodide-lock.json
 # Ship the ES modules as .js: browsers enforce a JavaScript MIME type on
-# module imports and some static hosts (pgs.sh) serve .mjs as text/plain.
+# module imports and some static hosts serve .mjs as text/plain.
 mv "$DIST/pyodide/pyodide.mjs" "$DIST/pyodide/pyodide.js"
 mv "$DIST/pyodide/pyodide.asm.mjs" "$DIST/pyodide/pyodide.asm.js"
 sed -i.bak 's/pyodide\.asm\.mjs/pyodide.asm.js/g' \
@@ -193,7 +193,7 @@ for e in entries:
     parts.append("")
     parts.append(f"## {e['n']} · {e['id']}")
     parts.append("")
-    links = [f"[play with it live](https://silvio-demos.pgs.sh/#{e['id']})"]
+    links = [f"[play with it live](https://protogon.codemyriad.io/editor/#{e['id']})"]
     if e["prior"]:
         links.append(f"[see also]({e['prior']})")
     parts.append(f"**{e['title']}** · " + " · ".join(links))
@@ -250,7 +250,7 @@ cp "$MPY_SRC/LICENSE" "$DIST/mpy-cross/LICENSE.txt"
 
 cp "$HERE/src/style.css" "$DIST/"
 # Version the page's own entry points too, for caches that ignore no-store
-# (and CDNs with long s-maxage, e.g. pgs.sh caches for a week).
+# (and CDNs with long s-maxage — some hosts cache for a week).
 sed -e "s/src=\"app.js\"/src=\"app.js?b=$BUILD_ID\"/" \
     -e "s/href=\"style.css\"/href=\"style.css?b=$BUILD_ID\"/" \
     "$HERE/src/index.html" > "$DIST/index.html"

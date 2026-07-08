@@ -9,7 +9,7 @@ each program is one file with one idea in it.
 
 They run on the [EMF Tildagon](https://tildagon.badge.emfcamp.org/) badge,
 and — this is the fun part — in your browser, next to their own source code,
-**live**: <https://silvio-demos.pgs.sh>
+**live**: <https://protogon.codemyriad.io/editor/>
 
 **The point is to change them.** In the editor every plain number in the
 code is draggable, colours get a click-to-pick swatch, and edits take effect

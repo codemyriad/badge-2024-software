@@ -23,7 +23,7 @@ import { makeZip } from "./zipfile.js";
 
 const $ = (sel) => document.querySelector(sel);
 
-// Bust caches that ignore no-store for the demo sources too (pgs.sh and other
+// Bust caches that ignore no-store for the demo sources too (some
 // CDNs cache them for a week; the page's own entry points are already
 // ?b=-versioned, but these runtime fetches weren't).
 const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";

@@ -11,7 +11,7 @@ you see is what the badge does. When an edit is yours, **⚡ flash it straight t
 a badge** over USB, no toolchain. Zero CDN; the whole thing is one static folder.
 
 **The editor lives in [`web/`](web/) — start there → [`web/README.md`](web/README.md).**
-Live: <https://silvio-demos.pgs.sh>
+Live: <https://protogon.codemyriad.io/editor/>
 
 ## The programs you edit
 
