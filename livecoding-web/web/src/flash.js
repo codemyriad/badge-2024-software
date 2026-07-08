@@ -386,7 +386,7 @@ export function initFlash({ getCode, getName }) {
           ${state.mpyError ? `<pre class="flash-log err">${esc(state.mpyError)}</pre>` : ""}
         </fieldset>
         <details class="flash-adv"><summary>advanced (vid/pid)</summary>
-          <p class="dim flash-note">All playground apps share one “personal experiment”
+          <p class="dim flash-note">All apps from this editor share one “personal experiment”
           id (0xCAFE:0x7063) — the badge shows the name above, not the id, so they
           don't collide. Only change this if you're building a real, registered
           hexpansion (<a href="https://github.com/emfcamp/hexpansion-firmwares"

@@ -1,7 +1,7 @@
-# Make art with code — fourteen tiny programs
+# Make art with code — fifteen tiny programs
 
 A small program can be a piece of art, and changing one is the fastest way
-to learn that. This file is fourteen complete programs, each about a hundred
+to learn that. This file is fifteen complete programs, each about a hundred
 lines of Python, each drawing something alive: a dot field driven by one
 formula, interference rings, a strange attractor, digital rain, glowing
 metaballs. Nothing here needs a framework, a build step, or an account —
@@ -11,7 +11,7 @@ They run on the [EMF Tildagon](https://tildagon.badge.emfcamp.org/) badge,
 and — this is the fun part — in your browser, next to their own source code,
 **live**: <https://silvio-demos.pgs.sh>
 
-**The point is to change them.** In the playground every plain number in the
+**The point is to change them.** In the editor every plain number in the
 code is draggable, colours get a click-to-pick swatch, and edits take effect
 as you type — no run button, no reload. If an edit breaks, the badge keeps
 running the last working version while the error points at your line, so
@@ -29,6 +29,6 @@ drag its numbers until it feels like yours, rename it, show someone.
 
 *From the [protogon](https://github.com/codemyriad/protogon) project
 (`badge-demos` branch), which also carries the host simulator and the
-browser playground these run in. The playground runs the unmodified badge
+browser editor these run in. The editor runs the unmodified badge
 firmware — scheduler, event bus and ctx renderer — under Python-in-WebAssembly,
 so what you see in the browser is what the badge does.*

@@ -502,7 +502,7 @@ async function main() {
     setCode: (src) => replaceDoc(editor, src),
     getCode: () => editor.state.doc.toString(),
     onTitle: (name) => {
-      document.title = `${name} · Tildagon live playground`;
+      document.title = `${name} · Tildagon live badge editor`;
     },
     // Picking a card loads it AND puts the gallery away, so the code and
     // badge are immediately front and centre (the dock strip covers quick
