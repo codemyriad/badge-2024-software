@@ -21,6 +21,23 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) =>
   String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+const isLinuxHost = () =>
+  /linux/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "");
+
+// Copy-pasteable Linux fix for "couldn't open the serial port": grant the user
+// access to the Tildagon's USB device (16d0:120e — the badge's USB descriptor,
+// not the hexpansion vid/pid). The udev rule applies immediately and survives
+// replug; the dialout group is the simpler alternative but needs a re-login.
+const linuxPortFix = () => `
+  <p>On Linux, give your user access to the badge. The robust fix (works right
+  away, survives replug) is a udev rule — put this one line in
+  <code>/etc/udev/rules.d/50-tildagon.rules</code>:</p>
+  <pre class="flash-log">SUBSYSTEM=="tty", ATTRS{idVendor}=="16d0", ATTRS{idProduct}=="120e", TAG+="uaccess", MODE="0666"</pre>
+  <p>then reload it (no replug needed):</p>
+  <pre class="flash-log">sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</pre>
+  <p class="dim flash-note">Simpler alternative, but you must log out and back in
+  afterwards: <code>sudo usermod -aG dialout $USER</code>.</p>`;
+
 // vid/pid social contract (emfcamp/hexpansion-firmwares): 0xCAFE is the
 // "open to everyone" vendor; a pid is a hexpansion *type*, and the launcher
 // shows the friendly_name (not the pid) to humans. So every program flashed
@@ -64,6 +81,8 @@ export function initFlash({ getCode, getName }) {
     mpy: null, // Uint8Array | null
     mpyError: null,
     chosen: null,
+    error: "",
+    errorKind: "", // "" | "open" — "open" gets the port-access help panel
     // The form lives in state, not the DOM: render() rebuilds the dialog's
     // innerHTML on every selection, so reading inputs back at flash time would
     // get the freshly-defaulted values, not what the user typed/picked.
@@ -121,7 +140,17 @@ export function initFlash({ getCode, getName }) {
         }
       }
       state.client = new ReplClient(port);
-      await state.client.open();
+      try {
+        await state.client.open();
+      } catch (err) {
+        // The device is in the chooser but open() failed — on Linux this is
+        // almost always a port-permission problem (not a wedged badge), which
+        // the generic "unplug/replug" message actively misdirects. Tag it so
+        // the error panel can offer the real fix.
+        state.client = null;
+        fail(err, "open");
+        return;
+      }
 
       state.log = [];
       setPhase("scanning");
@@ -220,8 +249,9 @@ export function initFlash({ getCode, getName }) {
     }
   }
 
-  function fail(err) {
+  function fail(err, kind = "") {
     state.error = err?.traceback || err?.message || String(err);
+    state.errorKind = kind;
     cleanup({ reboot: true });
     setPhase("error");
   }
@@ -294,6 +324,21 @@ export function initFlash({ getCode, getName }) {
         and your app takes the screen. Short P1 afterwards to write-protect it.</p>
         <button class="tbtn flash-primary" data-act="connect">flash another</button>
         <button class="tbtn" data-act="close">done</button></div>`;
+    } else if (phase === "error" && state.errorKind === "open") {
+      html += `<div class="flash-body">
+        <p class="flash-err">${esc(state.error)}</p>
+        <p>The badge is plugged in and showed up in the chooser, but the browser
+        couldn't <em>open</em> its serial port. That's a permission or ownership
+        problem, not a wedged badge — usually one of:</p>
+        <ul class="flash-note">
+          <li><strong>Another program is holding the port</strong> — a REPL,
+          <code>mpremote</code>, <code>screen</code>/<code>picocom</code>, or another
+          browser tab. Close it and hit try again.</li>
+          <li><strong>Your user can't access the serial device</strong> (the common
+          one on Linux).</li>
+        </ul>
+        ${isLinuxHost() ? linuxPortFix() : ""}
+        <button class="tbtn flash-primary" data-act="connect">try again</button></div>`;
     } else if (phase === "error") {
       html += `<div class="flash-body">
         <p class="flash-err">${esc(state.error)}</p>
