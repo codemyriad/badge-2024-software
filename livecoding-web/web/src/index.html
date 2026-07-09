@@ -11,65 +11,40 @@
 <body>
 
 <header>
-  <div class="brand"><span class="brand-hex">⬡</span> <strong>Tildagon</strong> <span class="brand-sub">live editor</span></div>
+  <div class="brand"><span class="brand-hex">⬡</span> <strong>Tildagon</strong> <span class="brand-sub">studio</span></div>
+  <button id="btn-programs" title="your programs and the bundled samples" aria-expanded="false">
+    <span aria-hidden="true">▤</span> Programs <span id="programs-count" class="count-badge"></span>
+  </button>
   <span class="spacer"></span>
+  <button id="device-pill" type="button" title="the connected badge">
+    <span id="device-dot"></span>
+    <span id="device-text">No badge connected</span>
+  </button>
+  <button id="btn-flash" title="write this program to a hexpansion EEPROM over USB"><span aria-hidden="true">⚡</span> Flash to badge</button>
+  <button id="btn-new-top" title="start a fresh program"><span aria-hidden="true">＋</span> New</button>
   <button id="btn-info-top" class="info-btn" title="How the live editor works">?</button>
-  <button id="btn-new-top" title="start a fresh snippet">＋ new</button>
 </header>
 
 <main>
-  <nav id="dock" aria-label="editor">
-    <button id="btn-browse" title="browse demos and your snippets" aria-expanded="false">▤</button>
-    <div class="dock-rule"></div>
-    <span class="dock-label">now</span>
-    <div id="now-thumb" class="thumb" title="what the badge is running"></div>
-    <div class="dock-rule"></div>
-    <div id="dock-tiles"></div>
-    <button id="btn-new-dock" class="dock-new" title="start a fresh snippet">＋</button>
-    <button id="btn-info-dock" class="dock-info" title="How the live editor works">?</button>
-  </nav>
-
   <div id="stage">
-    <aside id="flyout" hidden>
-      <div class="flyout-head">
-        <span class="flyout-title">Gallery</span>
-        <button id="btn-flyout-close" title="close the gallery">✕</button>
-      </div>
-      <div class="flyout-search">
-        <span class="search-glyph">🔍</span>
-        <input id="gallery-search" type="search" placeholder="Search…" spellcheck="false" autocomplete="off" aria-label="search demos and snippets">
-      </div>
-      <div id="gallery-scroll">
-        <div class="gallery-section" id="demos-head">
-          <span>Demos</span><span class="count" id="demos-count"></span><span class="rule"></span>
-        </div>
-        <div id="demo-cards"></div>
-        <div class="gallery-section" id="mine-head" hidden>
-          <span>Mine</span><span class="count" id="mine-count"></span><span class="rule"></span>
-        </div>
-        <div id="mine-cards"></div>
-        <button id="btn-new-flyout" title="start a fresh snippet">＋ New snippet</button>
-      </div>
-    </aside>
-
     <section id="editor-pane">
       <div id="toolbar">
         <span id="run-dot" title="the badge is running this code"></span>
-        <input id="snip-name" spellcheck="false" autocomplete="off" aria-label="snippet name">
+        <input id="snip-name" spellcheck="false" autocomplete="off" aria-label="program name">
+        <span id="saved-chip" title="your programs live in this browser and work offline"><span class="saved-dot"></span>saved locally</span>
         <span id="dirty-dot" title="unsaved edits (autosaved as a draft)" hidden>●</span>
-        <button id="btn-revert" class="tbtn tbtn-text" title="discard edits, back to the saved version" hidden>revert</button>
-        <button id="btn-save" class="tbtn">save</button>
         <span id="toolbar-msg" role="status"></span>
         <span id="size-badge"></span>
-        <button id="btn-flash" class="tbtn" title="write this program to a hexpansion EEPROM over USB">⚡ flash…</button>
+        <button id="btn-revert" class="tbtn tbtn-text" title="discard edits, back to the saved version" hidden>revert</button>
+        <button id="btn-save" class="tbtn">save</button>
         <details id="lib-menu">
           <summary title="more">⋯</summary>
           <div class="menu-items">
             <button id="menu-download">download .py</button>
-            <button id="menu-fork">duplicate as a new snippet</button>
-            <button id="menu-delete" hidden>delete this snippet</button>
+            <button id="menu-fork">duplicate as a new program</button>
+            <button id="menu-delete" hidden>delete this program</button>
             <hr>
-            <button id="menu-export">back up all snippets</button>
+            <button id="menu-export">back up all programs</button>
           </div>
         </details>
       </div>
@@ -106,6 +81,38 @@
         <pre id="console-log"></pre>
       </details>
     </aside>
+
+    <div id="drawer" hidden>
+      <div id="drawer-scrim"></div>
+      <aside class="drawer-panel" aria-label="programs">
+        <div class="drawer-head">
+          <span class="drawer-title">Your programs</span>
+          <button id="btn-drawer-close" title="close">✕</button>
+        </div>
+        <div class="drawer-search">
+          <span class="search-glyph">🔍</span>
+          <input id="gallery-search" type="search" placeholder="Search…" spellcheck="false" autocomplete="off" aria-label="search programs and samples">
+        </div>
+        <div id="gallery-scroll">
+          <div class="drawer-section" id="mine-head">
+            <span>My programs</span><span class="count" id="mine-count"></span><span class="rule"></span>
+          </div>
+          <div id="mine-cards"></div>
+          <p id="mine-empty" hidden>No saved programs yet — tweak a sample below, then <b>save</b>, or start from <b>New</b>.</p>
+          <div class="drawer-divider"></div>
+          <button id="btn-samples" aria-expanded="false">
+            <span id="samples-chevron" class="chevron">▸</span>
+            <span>Samples</span>
+            <span class="count" id="samples-count"></span>
+            <span class="spacer"></span>
+            <span class="samples-caption">bundled examples</span>
+          </button>
+          <div id="samples-list" hidden>
+            <div id="demo-cards"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
   </div>
 </main>
 
@@ -127,7 +134,7 @@
       <div>If an edit breaks, the badge keeps running the <b>last working code</b>
         (● marks that) and the error is pinned to its line.</div></div>
     <div class="info-row"><span class="info-glyph">💾</span>
-      <div>Edits autosave as drafts; <kbd>Ctrl</kbd>+<kbd>S</kbd> keeps them as a snippet.</div></div>
+      <div>Edits autosave as drafts; <kbd>Ctrl</kbd>+<kbd>S</kbd> keeps them as a program.</div></div>
   </div>
   <div class="info-foot">
     Unmodified <a href="https://github.com/emfcamp/badge-2024-software">EMF Tildagon firmware</a>

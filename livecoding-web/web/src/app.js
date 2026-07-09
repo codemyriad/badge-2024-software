@@ -15,10 +15,10 @@ import {
 import { initLibrary } from "./library.js";
 import { initFlash } from "./flash.js";
 import { initFloat } from "./float.js";
+import { initDevice } from "./device.js";
 import * as previews from "./previews.js";
 
 const $ = (sel) => document.querySelector(sel);
-const narrow = () => matchMedia("(max-width: 900px)").matches;
 
 // --- badge geometry (fractions of the 733x733 sim badge photo) -------------
 const LED_POS = [
@@ -129,15 +129,15 @@ function bindKeyboard() {
     (ev.target instanceof Element &&
       ev.target.closest("button, input, select, textarea, a, summary, dialog"));
   window.addEventListener("keydown", (ev) => {
-    // Esc dismisses the browse flyout (like every other overlay here) instead
+    // Esc dismisses the programs drawer (like every other overlay here) instead
     // of reaching the badge as its CANCEL button and minimising the app.
     // Dialogs keep their native Esc handling.
     if (
       ev.key === "Escape" &&
-      !$("#flyout").hidden &&
+      !$("#drawer").hidden &&
       !(ev.target instanceof Element && ev.target.closest("dialog"))
     ) {
-      setFlyout(false);
+      setDrawer(false);
       return;
     }
     if (shouldIgnore(ev) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -418,54 +418,36 @@ function bindTransport() {
 }
 
 // ---------------------------------------------------------------------------
-// Chrome: browse flyout, info window, "new" buttons
+// Chrome: programs drawer, info window, "new" button
 // ---------------------------------------------------------------------------
-const FLYOUT_KEY = "tlp.ui.flyout.v1";
-
-function setFlyout(open, { persist = true } = {}) {
-  $("#flyout").hidden = !open;
-  document.body.classList.toggle("flyout-open", open);
-  $("#btn-browse").setAttribute("aria-expanded", String(open));
-  // Only explicit toggles (▤ / ✕ / Esc) are remembered as a preference;
-  // the auto-close after picking a card shouldn't flip the next visit's
-  // default.
-  if (!persist) return;
-  try {
-    localStorage.setItem(FLYOUT_KEY, open ? "1" : "0");
-  } catch {}
+function setDrawer(open) {
+  // The drawer defaults closed (1B lands straight in the editor); it isn't a
+  // remembered preference, so no persistence — just the live overlay state.
+  $("#drawer").hidden = !open;
+  document.body.classList.toggle("drawer-open", open);
+  $("#btn-programs").setAttribute("aria-expanded", String(open));
 }
 
-function flyoutIsOpen() {
-  return !$("#flyout").hidden;
+function drawerIsOpen() {
+  return !$("#drawer").hidden;
 }
 
 function bindChrome({ newSnippet }) {
-  // Browse flyout: an overlay over the editor. Defaults open on desktop so
-  // the gallery is discoverable, closed on phones where it covers everything.
-  let open;
-  try {
-    const saved = localStorage.getItem(FLYOUT_KEY);
-    open = saved === null ? !narrow() : saved === "1";
-  } catch {
-    open = !narrow();
-  }
-  setFlyout(open);
-  $("#btn-browse").addEventListener("click", () => setFlyout(!flyoutIsOpen()));
-  $("#btn-flyout-close").addEventListener("click", () => setFlyout(false));
+  // Programs drawer: a slide-in overlay over the editor + emulator, opened on
+  // demand from the top bar. Closed by default on every screen.
+  $("#btn-programs").addEventListener("click", () => setDrawer(!drawerIsOpen()));
+  $("#btn-drawer-close").addEventListener("click", () => setDrawer(false));
+  $("#drawer-scrim").addEventListener("click", () => setDrawer(false));
 
-  // Info window: both ? buttons open it; ✕, backdrop click, or Esc close it.
+  // Info window: the ? button opens it; ✕, backdrop click, or Esc close it.
   const info = $("#info-dialog");
-  const openInfo = () => info.showModal();
-  $("#btn-info-top").addEventListener("click", openInfo);
-  $("#btn-info-dock").addEventListener("click", openInfo);
+  $("#btn-info-top").addEventListener("click", () => info.showModal());
   $("#btn-info-close").addEventListener("click", () => info.close());
   info.addEventListener("click", (ev) => {
     if (ev.target === info) info.close(); // backdrop
   });
 
-  for (const id of ["#btn-new-top", "#btn-new-dock", "#btn-new-flyout"]) {
-    $(id).addEventListener("click", newSnippet);
-  }
+  $("#btn-new-top").addEventListener("click", newSnippet);
 }
 
 // ---------------------------------------------------------------------------
@@ -476,7 +458,10 @@ async function main() {
   bindKeyboard();
   bindTransport();
   const float = initFloat();
-  previews.registerNow($("#now-thumb"));
+  const device = initDevice();
+  // Authorizing a badge inside the flash dialog adds a port without firing a
+  // `connect` event — re-derive the pill's state when the dialog closes.
+  $("#flash-dialog").addEventListener("close", () => device.refresh());
   bindChrome({ newSnippet: () => library?.switchTo({ kind: "new" }) });
 
   editor = createEditor({
@@ -492,11 +477,11 @@ async function main() {
   spawnWorker();
   startWatchdog();
 
-  // Assigned after initLibrary returns; the flyout's ⚡ quick actions can fire
+  // Assigned after initLibrary returns; the drawer's ⚡ quick actions can fire
   // before then and guard on it.
   let flash = null;
 
-  // The gallery + snippet library owns the flyout cards, the toolbar and the
+  // The programs library owns the drawer cards, the editor toolbar and the
   // hash.
   library = await initLibrary({
     setCode: (src) => replaceDoc(editor, src),
@@ -504,16 +489,15 @@ async function main() {
     onTitle: (name) => {
       document.title = `${name} · Tildagon live badge editor`;
     },
-    // Picking a card loads it AND puts the gallery away, so the code and
-    // badge are immediately front and centre (the dock strip covers quick
-    // switching from there).
-    onPicked: () => setFlyout(false, { persist: false }),
+    // Picking a card loads it AND closes the drawer, so the code and badge are
+    // immediately front and centre.
+    onPicked: () => setDrawer(false),
     onFlashRequest: async (ref) => {
       // Cards are clickable while the first demo is still loading; until
       // library/flash exist there is nothing to flash yet.
       if (!library || !flash) return;
       await library.switchTo(ref);
-      setFlyout(false, { persist: false });
+      setDrawer(false);
       flash.open();
     },
   });
@@ -543,12 +527,13 @@ async function main() {
     library,
     flash,
     float,
+    device,
     previews,
     setCode: (src) => replaceDoc(editor, src),
     getCode: () => editor.state.doc.toString(),
     isReady: () => workerReady,
     lastGood: () => lastGoodSrc,
-    setFlyout,
+    setDrawer,
   };
 }
 

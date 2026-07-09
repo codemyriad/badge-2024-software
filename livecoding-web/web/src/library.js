@@ -376,6 +376,8 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
     return card;
   }
 
+  // The "Samples" section: the bundled demos, demoted (1B) to a collapsed
+  // disclosure at the bottom of the drawer.
   function buildDemoCards() {
     const box = $("#demo-cards");
     box.textContent = "";
@@ -391,11 +393,27 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
         })
       );
     }
-    $("#demos-count").textContent = manifest.length;
+    $("#samples-count").textContent = manifest.length;
     markActiveCard();
     applyFilter();
   }
 
+  // Samples default collapsed (demos are a quiet background resource) — but we
+  // auto-open them while you have no programs of your own, so there's always
+  // something to start from. Once you click the disclosure yourself, your
+  // choice sticks for the session.
+  let samplesOpen = false;
+  let samplesPinnedByUser = false;
+
+  function setSamplesOpen(open, byUser = false) {
+    if (byUser) samplesPinnedByUser = true;
+    samplesOpen = open;
+    $("#samples-chevron").textContent = open ? "▾" : "▸";
+    $("#btn-samples").setAttribute("aria-expanded", String(open));
+    applyFilter();
+  }
+
+  // The "My programs" section: your saved snippets, the primary content.
   function buildMineCards() {
     const box = $("#mine-cards");
     box.textContent = "";
@@ -406,78 +424,57 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
           ref: { kind: "snippet", id: s.id },
           name: s.name,
           meta: `${slimKb(s.code)} · ${relDate(s.updatedAt || s.createdAt)}`,
-          title: s.basedOn ? `based on ${s.basedOn}` : "your snippet",
+          title: s.basedOn ? `based on ${s.basedOn}` : "your program",
           deletable: true,
         })
       );
     }
-    $("#mine-head").hidden = !snippets.length;
     $("#mine-count").textContent = snippets.length;
-    buildDockTiles(); // snippets changed -> the dock strip did too
+    $("#programs-count").textContent = snippets.length; // top-bar count badge
+    if (!samplesPinnedByUser) setSamplesOpen(snippets.length === 0);
     markActiveCard();
     applyFilter();
   }
 
-  // The dock's collapsed-gallery strip: a mini thumbnail per script, title on
-  // hover, click to open — quick switching without the flyout.
-  function makeDockTile(ref, name) {
-    const tile = document.createElement("button");
-    tile.className = "dock-tile thumb";
-    tile.dataset.key = refKey(ref);
-    tile.title = name;
-    tile.setAttribute("aria-label", `open ${name}`);
-    previews.bindThumb(tile, refKey(ref));
-    tile.addEventListener("click", () => switchTo(ref));
-    return tile;
-  }
-
-  function buildDockTiles() {
-    const box = $("#dock-tiles");
-    box.textContent = "";
-    for (const demo of manifest) {
-      box.appendChild(makeDockTile({ kind: "demo", id: demo.id }, demo.title));
-    }
-    const snippets = store.listSnippets();
-    if (snippets.length) {
-      const rule = document.createElement("div");
-      rule.className = "dock-tiles-rule";
-      box.appendChild(rule);
-      for (const s of snippets) {
-        box.appendChild(makeDockTile({ kind: "snippet", id: s.id }, s.name));
-      }
-    }
-    markActiveCard();
-  }
-
   function markActiveCard() {
     const key = state.ref ? refKey(state.ref) : "";
-    for (const el of document.querySelectorAll(".card, .dock-tile")) {
+    for (const el of document.querySelectorAll(".card")) {
       el.classList.toggle("active", el.dataset.key === key);
     }
   }
 
   function applyFilter() {
     const q = searchQuery.trim().toLowerCase();
-    let demosShown = 0;
     let mineShown = 0;
-    for (const card of document.querySelectorAll("#demo-cards .card")) {
-      const hit = !q || card.dataset.search.includes(q);
-      card.hidden = !hit;
-      if (hit) demosShown++;
-    }
+    let samplesShown = 0;
     for (const card of document.querySelectorAll("#mine-cards .card")) {
       const hit = !q || card.dataset.search.includes(q);
       card.hidden = !hit;
       if (hit) mineShown++;
     }
-    $("#demos-head").hidden = Boolean(q) && !demosShown;
-    $("#mine-head").hidden = (Boolean(q) && !mineShown) || !store.listSnippets().length;
+    for (const card of document.querySelectorAll("#demo-cards .card")) {
+      const hit = !q || card.dataset.search.includes(q);
+      card.hidden = !hit;
+      if (hit) samplesShown++;
+    }
+    const hasSnippets = store.listSnippets().length > 0;
+    $("#mine-head").hidden = Boolean(q) && !mineShown;
+    $("#mine-empty").hidden = hasSnippets || Boolean(q);
+    // Hide the Samples disclosure entirely only when a search excludes every
+    // sample; otherwise show it. While searching, reveal the matching samples
+    // regardless of the collapsed state so the box filters everything.
+    const showSamples = !q || samplesShown > 0;
+    $("#btn-samples").hidden = !showSamples;
+    $(".drawer-divider").hidden = !showSamples;
+    $("#samples-list").hidden = !showSamples || !(samplesOpen || Boolean(q));
   }
 
   $("#gallery-search").addEventListener("input", (ev) => {
     searchQuery = ev.target.value;
     applyFilter();
   });
+
+  $("#btn-samples").addEventListener("click", () => setSamplesOpen(!samplesOpen, true));
 
   // --- card quick actions ---------------------------------------------------------
   function baselineOf(ref) {

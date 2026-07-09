@@ -104,9 +104,14 @@ export function encodeBitmap(bitmap) {
 
 // --- DOM binding -----------------------------------------------------------------
 // Thumbnail elements register with a key; every record() repaints the ones
-// showing that key. The dock "NOW" tile is separate: it always mirrors the
-// latest capture, whatever script it belongs to. The image lands in the
-// --preview custom property; .thumb's CSS draws it as the round screen.
+// showing that key. The image lands in the --preview custom property; .thumb's
+// CSS draws it as the round screen.
+//
+// The "NOW" hooks below (registerNow / setNow / setNowFromKey) drive a single
+// element that always mirrors the latest capture, whatever script it belongs
+// to. 1B has no such element (the live emulator already shows current output),
+// so nothing registers and they no-op — kept for any future "current output"
+// thumbnail without re-plumbing the capture path.
 
 let nowEl = null;
 
@@ -129,8 +134,8 @@ export function setNow(url) {
   if (nowEl && url) paint(nowEl, url);
 }
 
-// Seed the NOW tile from a key's cached/bundled art (used on script switch, so
-// the dock doesn't keep showing the previous script for the first 3 s).
+// Seed the NOW element from a key's cached/bundled art on script switch (no-op
+// while nothing is registered — see the note above).
 export function setNowFromKey(key) {
   if (nowEl) paint(nowEl, urlFor(key)); // nothing known -> skeleton, honestly "loading"
 }
