@@ -9,7 +9,7 @@
 import {basicSetup} from "codemirror";
 import {EditorView, ViewPlugin, Decoration, WidgetType, keymap} from "@codemirror/view";
 import {indentWithTab} from "@codemirror/commands";
-import {EditorState, Transaction} from "@codemirror/state";
+import {EditorState, Transaction, Compartment} from "@codemirror/state";
 import {python, pythonLanguage} from "@codemirror/lang-python";
 import {syntaxTree, syntaxHighlighting, HighlightStyle} from "@codemirror/language";
 import {tags as t} from "@lezer/highlight";
@@ -1103,6 +1103,21 @@ const playgroundHighlight = HighlightStyle.define([
 // 3. Editor construction + live-run plumbing
 // ---------------------------------------------------------------------------
 
+// Toggled at runtime so a compiled (.mpy) on-badge app can open view-only.
+const editableComp = new Compartment();
+
+// Make the buffer read-only (or writable again). Read-only apps (a compiled
+// .mpy pulled from the badge) can be viewed and copied but not edited — the
+// only edit path is "save a copy locally", which forks into a real snippet.
+export function setEditable(view, editable) {
+  view.dispatch({
+    effects: editableComp.reconfigure([
+      EditorState.readOnly.of(!editable),
+      EditorView.editable.of(editable),
+    ]),
+  });
+}
+
 export function createEditor({parent, doc, onChange, debounceMs = 200}) {
   let timer = null;
   const view = new EditorView({
@@ -1110,6 +1125,7 @@ export function createEditor({parent, doc, onChange, debounceMs = 200}) {
     state: EditorState.create({
       doc,
       extensions: [
+        editableComp.of([]),
         basicSetup,
         python(),
         badgeAutocomplete,

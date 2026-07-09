@@ -11,9 +11,11 @@ import {
   showRuntimeError,
   clearRuntimeError,
   replaceDoc,
+  setEditable,
 } from "./editor.js";
 import { initLibrary } from "./library.js";
 import { initFlash } from "./flash.js";
+import { initBadge } from "./badge.js";
 import { initFloat } from "./float.js";
 import { initDevice } from "./device.js";
 import * as previews from "./previews.js";
@@ -500,9 +502,10 @@ async function main() {
   bindTransport();
   const float = initFloat();
   const device = initDevice();
-  // Authorizing a badge inside the flash dialog adds a port without firing a
-  // `connect` event — re-derive the pill's state when the dialog closes.
+  // Authorizing a badge inside the flash (or on-badge) dialog adds a port
+  // without firing a `connect` event — re-derive the pill's state on close.
   $("#flash-dialog").addEventListener("close", () => device.refresh());
+  $("#badge-dialog").addEventListener("close", () => device.refresh());
   bindChrome({ newSnippet: () => library?.switchTo({ kind: "new" }) });
 
   editor = createEditor({
@@ -529,9 +532,17 @@ async function main() {
   // before then and guard on it.
   let flash = null;
 
+  // On-badge editing: reads/writes the apps installed on the physical badge over
+  // the same WebSerial REPL as flashing. Owns its own progress/error modal.
+  const mock = new URLSearchParams(location.search).has("mockserial");
+  const badge = initBadge({ mock });
+
   // The programs library owns the drawer cards, the editor toolbar and the
   // hash.
   library = await initLibrary({
+    // Compiled (.mpy) on-badge apps open view-only; library toggles this per ref.
+    setEditable: (editable) => setEditable(editor, editable),
+    badge,
     setCode: (src) => replaceDoc(editor, src),
     getCode: () => editor.state.doc.toString(),
     onTitle: (name) => {
@@ -574,6 +585,7 @@ async function main() {
     send,
     library,
     flash,
+    badge,
     float,
     device,
     previews,

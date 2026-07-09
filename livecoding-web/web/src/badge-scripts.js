@@ -204,6 +204,131 @@ except Fail:
 
 const pyStr = (s) => JSON.stringify(s); // ascii double-quoted: valid Python too
 
+// --- editing apps installed on the badge (/apps/<name>/app.py) ----------------
+//
+// The badge keeps user apps as plain files on internal flash (littlefs): the
+// launcher enumerates /apps/<name>/ and imports apps.<name>.app. So browsing
+// and editing them is just os.listdir + open() over the same raw REPL the flash
+// flow uses — no EEPROM, no I2C, no partitions. Every script prints "!J" JSON
+// lines parsed by jsonLineParser() below, exactly like the flash script.
+//
+// Path safety: an app name is whitelisted to [A-Za-z0-9_-] on the JS side
+// (isValidAppName) AND embedded as a JSON string literal (valid Python), so the
+// generated code can only ever touch "/apps/<validated-name>/app.py".
+
+// App-directory names the launcher accepts and we are willing to write. Keep in
+// step with the Python side, which only builds paths from a name of this shape.
+const APP_NAME_RE = /^[A-Za-z0-9_-]+$/;
+export const isValidAppName = (name) =>
+  typeof name === "string" && name.length > 0 && name.length <= 40 && APP_NAME_RE.test(name);
+
+// Enumerate /apps: one "!J" line per app dir that holds app.py or app.mpy, then
+// {done:true}. metadata.json (name/version) is read best-effort.
+export const LIST_APPS_SCRIPT = `
+import os, json
+APP_DIR = "/apps"
+def J(**kw):
+    print("!J" + json.dumps(kw))
+try:
+    names = os.listdir(APP_DIR)
+except OSError:
+    names = []
+for n in names:
+    d = APP_DIR + "/" + n
+    try:
+        files = os.listdir(d)
+    except OSError:
+        continue  # a plain file in /apps, not an app dir
+    has_py = "app.py" in files
+    has_mpy = "app.mpy" in files
+    if not (has_py or has_mpy):
+        continue
+    meta = {}
+    if "metadata.json" in files:
+        try:
+            meta = json.loads(open(d + "/metadata.json").read())
+        except Exception:
+            meta = {}
+    size = 0
+    try:
+        size = os.stat(d + "/" + ("app.py" if has_py else "app.mpy"))[6]
+    except OSError:
+        pass
+    J(name=n, py=has_py, mpy=has_mpy, size=size, meta=meta)
+J(done=True)
+`;
+
+// Read /apps/<name>/app.py, base64-encoded so whitespace/encoding can't corrupt
+// the line stream. Capped: internal flash is small and the editor is not a file
+// browser. Emits {stage:"read", ok, bytes, b64} or {stage:"read", ok:False, error}.
+export function buildReadAppScript(name) {
+  return `
+import os, json, ubinascii
+NAME = ${pyStr(name)}
+PATH = "/apps/" + NAME + "/app.py"
+def J(**kw):
+    print("!J" + json.dumps(kw))
+try:
+    size = os.stat(PATH)[6]
+    if size > 65536:
+        J(stage="read", ok=False, error="app.py is %d bytes (max 65536)" % size)
+    else:
+        with open(PATH, "rb") as f:
+            data = f.read()
+        J(stage="read", ok=True, bytes=len(data),
+          b64=ubinascii.b2a_base64(data).decode().strip())
+except OSError:
+    J(stage="read", ok=False, error="no app.py (compiled-only, or the app is gone)")
+`;
+}
+
+// Write /apps/<name>/app.py: compile-check, space-check against live free
+// space, write, then read back and byte-compare before reporting ok — the same
+// "never trust a write you didn't verify" discipline as the EEPROM flasher.
+export function buildWriteAppScript({ name, source }) {
+  return `
+import os, json
+NAME = ${pyStr(name)}
+SRC = ${pyStr(source)}
+D = "/apps/" + NAME
+def J(**kw):
+    print("!J" + json.dumps(kw))
+def run():
+    b = SRC.encode()
+    try:
+        compile(SRC, "app.py", "exec")
+    except SyntaxError as e:
+        return J(stage="compile", ok=False, error="does not compile on the badge: %r" % e)
+    try:
+        st = os.statvfs("/")
+        free = st[1] * st[4]
+    except OSError:
+        free = 0
+    J(stage="space", ok=True, free=free)
+    if free and len(b) + 512 > free:
+        return J(stage="space", ok=False,
+                 error="%d bytes do not fit in %d free" % (len(b), free))
+    try:
+        os.mkdir("/apps")
+    except OSError:
+        pass
+    try:
+        os.mkdir(D)
+    except OSError:
+        pass
+    try:
+        with open(D + "/app.py", "w") as f:
+            f.write(SRC)
+        rb = open(D + "/app.py", "rb").read()
+    except OSError as e:
+        return J(stage="write", ok=False, error="write failed: %r" % e)
+    if rb != b:
+        return J(stage="write", ok=False, error="read back wrong - flash unreliable")
+    J(stage="write", ok=True, bytes=len(b))
+run()
+`;
+}
+
 export function buildFlashScript({ port, name, vid, pid, fname, payload }) {
   let b64 = "";
   for (let i = 0; i < payload.length; i += 0x8000) {

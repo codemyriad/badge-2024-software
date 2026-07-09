@@ -12,6 +12,21 @@
 
 const enc = new TextEncoder();
 
+// A fake /apps tree, module-level so a write in one session is visible to a
+// read in the next (connect-per-action opens a fresh port each time). Two apps:
+// an editable .py one and a compiled .mpy one (read-only, no source on device).
+const utf8ToB64 = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s)));
+const MOCK_APPS = new Map([
+  ["snake", {
+    py: true, mpy: false, meta: { name: "Snake", version: "1.2" },
+    source: `# snake -- the classic, on the badge\nimport app\n\nSPEED = 6\n\n\nclass Snake(app.App):\n    def draw(self, ctx):\n        ctx.rgb(0, 0.6, 0.2).rectangle(-120, -120, 240, 240).fill()\n\n\n__app_export__ = Snake\n`,
+  }],
+  ["clock", {
+    py: false, mpy: true, meta: { name: "Clock", version: "0.9" },
+    source: null, // compiled: no source on the device
+  }],
+]);
+
 function scanResult(mode) {
   return [
     { fw: mode === "old" ? "v1.10.0" : "v1.12.3" },
@@ -42,6 +57,43 @@ export function createMockPort() {
         await sleep(60);
         emit("!J" + JSON.stringify(line) + "\r\n");
       }
+      return;
+    }
+    // --- on-badge editing scripts (/apps) --------------------------------------
+    const J = (o) => emit("!J" + JSON.stringify(o) + "\r\n");
+    if (src.includes('APP_DIR = "/apps"')) {
+      for (const [name, a] of MOCK_APPS) {
+        await sleep(40);
+        J({ name, py: a.py, mpy: a.mpy,
+            size: a.source ? utf8ToB64(a.source).length : 512, meta: a.meta });
+      }
+      J({ done: true });
+      return;
+    }
+    if (src.includes('PATH = "/apps/"')) {
+      const name = src.match(/^NAME = "([^"]*)"/m)?.[1];
+      const a = MOCK_APPS.get(name);
+      await sleep(80);
+      if (a?.py && a.source != null) {
+        J({ stage: "read", ok: true, bytes: a.source.length, b64: utf8ToB64(a.source) });
+      } else {
+        J({ stage: "read", ok: false, error: "no app.py (compiled-only, or the app is gone)" });
+      }
+      return;
+    }
+    if (src.includes('D = "/apps/"') && src.includes("def run():")) {
+      const name = src.match(/^NAME = (".*")$/m)?.[1];
+      const srcLit = src.match(/^SRC = (".*")$/m)?.[1];
+      const appName = name ? JSON.parse(name) : "";
+      const source = srcLit ? JSON.parse(srcLit) : "";
+      await sleep(60);
+      J({ stage: "space", ok: true, free: 128000 });
+      await sleep(120);
+      const bytes = new TextEncoder().encode(source).length;
+      // Persist so a follow-up read reflects the edit (round-trip QA).
+      const prev = MOCK_APPS.get(appName) || { mpy: false, meta: {} };
+      MOCK_APPS.set(appName, { ...prev, py: true, source });
+      J({ stage: "write", ok: true, bytes });
       return;
     }
     const portMatch = src.match(/^PORT = (\d+)/m);

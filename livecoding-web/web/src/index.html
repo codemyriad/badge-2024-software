@@ -31,12 +31,15 @@
       <div id="toolbar">
         <span id="run-dot" title="the badge is running this code"></span>
         <input id="snip-name" spellcheck="false" autocomplete="off" aria-label="program name">
-        <span id="saved-chip" title="your programs live in this browser and work offline"><span class="saved-dot"></span>saved locally</span>
+        <span id="prov-chip" hidden></span>
         <span id="dirty-dot" title="unsaved edits (autosaved as a draft)" hidden>●</span>
         <span id="toolbar-msg" role="status"></span>
         <span id="size-badge"></span>
         <button id="btn-revert" class="tbtn tbtn-text" title="discard edits, back to the saved version" hidden>revert</button>
         <button id="btn-save" class="tbtn">save</button>
+        <button id="btn-edit-copy" class="tbtn tbtn-lime" hidden>✎ edit a copy</button>
+        <button id="btn-save-local" class="tbtn" title="fork this into your own programs" hidden>save a copy locally</button>
+        <button id="btn-save-badge" class="tbtn tbtn-amber" title="write this back to the app on the badge over USB" hidden>↥ save to badge</button>
         <details id="lib-menu">
           <summary title="more">⋯</summary>
           <div class="menu-items">
@@ -48,6 +51,7 @@
           </div>
         </details>
       </div>
+      <div id="editor-banner" hidden></div>
       <div id="editor"></div>
     </section>
 
@@ -100,6 +104,17 @@
           </div>
           <div id="mine-cards"></div>
           <p id="mine-empty" hidden>No saved programs yet — tweak a sample below, then <b>save</b>, or start from <b>New</b>.</p>
+
+          <div class="drawer-divider" id="badge-divider"></div>
+          <button id="btn-badge-sec" class="sec-toggle badge" aria-expanded="false" title="apps installed on the physical badge, over USB">
+            <span id="badge-chevron" class="chevron">▸</span>
+            <span>On the badge</span>
+            <span class="count" id="badge-count"></span>
+            <span class="spacer"></span>
+            <span class="badge-caption">USB · /apps</span>
+          </button>
+          <div id="badge-list" hidden></div>
+
           <div class="drawer-divider"></div>
           <button id="btn-samples" aria-expanded="false">
             <span id="samples-chevron" class="chevron">▸</span>
@@ -147,6 +162,7 @@
 </dialog>
 
 <dialog id="flash-dialog"></dialog>
+<dialog id="badge-dialog" class="flash-dialog"></dialog>
 
 <script type="module" src="app.js"></script>
 </body>
