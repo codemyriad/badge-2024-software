@@ -26,14 +26,110 @@ const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
 // pendingDown latches presses shorter than one Python poll interval (30 ms —
 // a fast tap or a synthetic click would otherwise vanish between polls).
 const input = { buttons: 0, pendingDown: 0, ax: 0, ay: 0 };
-const vclock = { vms: 0, last: 0, speed: 1, paused: false };
+// paused = the user's transport pause; suspended = the page is hidden. Either
+// one freezes badge time, but they are independent bits so un-hiding the tab
+// can't clobber an explicit pause (and vice versa).
+const vclock = { vms: 0, last: 0, speed: 1, paused: false, suspended: false };
 
 function nowMs() {
   const n = performance.now();
   if (vclock.last === 0) vclock.last = n;
-  if (!vclock.paused) vclock.vms += (n - vclock.last) * vclock.speed;
+  if (!vclock.paused && !vclock.suspended) {
+    vclock.vms += (n - vclock.last) * vclock.speed;
+  }
   vclock.last = n;
   return vclock.vms;
+}
+
+// ---------------------------------------------------------------------------
+// Badge pace — make the emulator run as SLOW as real hardware
+// ---------------------------------------------------------------------------
+// A desktop runs this code orders of magnitude faster than the badge's
+// 240 MHz ESP32-S3, so an unthrottled emulator says nothing about whether a
+// program will feel ok on hardware. When pacing is on, boot.py's patched
+// App.run measures where each frame actually went — Python in update(),
+// Python in draw(), wasm in ctx render — scales each by "how much slower the
+// badge is at that kind of work", and sleeps the difference. Heavy code slows
+// the emulated badge down just like it would the real one; the fps readout
+// becomes an estimate of hardware fps.
+//
+// The model mirrors the firmware frame loop (App.run + scheduler._render_task
+// share one thread): update runs first, then a 0.05 s sleep that OVERLAPS the
+// draw+render work, so
+//   T_frame ≈ update·PYSLOW + max(0.05, draw·PYSLOW + render·CTXSLOW + DISPLAY)
+//
+// The constants are CALIBRATION knobs, not measurements — see
+// livecoding-web/web/README.md ("badge pace") for how to tune them against a
+// real badge. They can be adjusted live: playground.send({type:"pace", ...}).
+const pace = {
+  on: false, // the page turns this on; capture/pregen workers stay fast
+  pySlow: 45, // MicroPython-on-ESP32-S3 vs Python-in-Pyodide, per second
+  ctxSlow: 12, // ctx render on the ESP32 vs ctx.wasm here, per second
+  displayMs: 15, // fixed per-frame cost of pushing pixels to the panel
+  updS: 0, // this frame's measured seconds, reported by boot.py hooks
+  drawS: 0,
+  renderS: 0,
+};
+
+// ---------------------------------------------------------------------------
+// Hidden-tab suspend — a backgrounded editor must not burn CPU
+// ---------------------------------------------------------------------------
+// Browsers throttle hidden-page timers but NOT dedicated workers, so without
+// this the badge would keep updating + rendering at full rate in a forgotten
+// tab. Every wakeup of the Python side (asyncio sleeps in App.run, the input
+// pump, background tasks) is scheduled through this worker's setTimeout by
+// Pyodide's WebLoop, so parking setTimeout parks the whole badge OS: when the
+// page reports "hidden" we hold new timer callbacks in a queue (in-flight
+// ones fire and quiesce within a frame), and on "visible" we flush the queue
+// and badge time resumes where it stopped. onmessage still runs while
+// suspended, so the watchdog's pings are answered and swaps still land.
+//
+// Must be installed before Pyodide is imported: its WebLoop binds the global
+// setTimeout at import time.
+const realSetTimeout = self.setTimeout.bind(self);
+const realClearTimeout = self.clearTimeout.bind(self);
+let suspended = false;
+let parkedSeq = -2; // fake timer ids, negative: can never collide with real ones
+const parked = new Map(); // fakeId -> {cb, args, realId|null}
+
+self.setTimeout = (cb, ms = 0, ...args) => {
+  if (!suspended || typeof cb !== "function") {
+    return realSetTimeout(cb, ms, ...args);
+  }
+  const id = parkedSeq--;
+  parked.set(id, { cb, args, realId: null });
+  return id;
+};
+self.clearTimeout = (id) => {
+  const p = parked.get(id);
+  if (p) {
+    parked.delete(id);
+    if (p.realId !== null) realClearTimeout(p.realId);
+    return;
+  }
+  realClearTimeout(id);
+};
+
+function setSuspended(hidden) {
+  if (suspended === hidden) return;
+  nowMs(); // settle accumulated badge time under the old state
+  vclock.suspended = hidden;
+  suspended = hidden;
+  if (!hidden) {
+    // Release parked wakeups in the order they were scheduled. Entries stay
+    // in the map until they actually fire so clearTimeout keeps working on
+    // fake ids across the flush.
+    for (const [id, p] of parked) {
+      p.realId = realSetTimeout(
+        (...a) => {
+          parked.delete(id);
+          p.cb(...a);
+        },
+        0,
+        ...p.args,
+      );
+    }
+  }
 }
 
 let screenCtx = null; // OffscreenCanvas 2d context
@@ -222,6 +318,34 @@ function makeChost(wasm, pyodideFS) {
     acc: (i) => (i === 0 ? input.ax : input.ay),
     nowMs,
 
+    // Badge-pace accounting, fed by boot.py's frame hooks (seconds).
+    frameReset() {
+      pace.updS = pace.drawS = pace.renderS = 0;
+    },
+    noteUpdate(s) {
+      pace.updS += s;
+    },
+    noteDraw(s) {
+      pace.drawS += s;
+    },
+    noteRender(s) {
+      pace.renderS += s;
+    },
+    // "This frame took elapsedS here; how much longer would the badge have
+    // needed?" Returns extra seconds to sleep (0 with pacing off).
+    paceWait(elapsedS) {
+      if (!pace.on) return 0;
+      const target =
+        pace.updS * pace.pySlow +
+        Math.max(
+          0.05, // the firmware loop's own render_update sleep
+          pace.drawS * pace.pySlow +
+            pace.renderS * pace.ctxSlow +
+            pace.displayMs / 1000,
+        );
+      return Math.max(0, target - elapsedS);
+    },
+
     appError(json) {
       post({ type: "apperror", ...JSON.parse(json) });
     },
@@ -290,6 +414,8 @@ async function boot() {
       tSec: vclock.vms / 1000,
       paused: vclock.paused,
       speed: vclock.speed,
+      pace: pace.on,
+      suspended,
     });
   }, 500);
 }
@@ -334,6 +460,15 @@ function handle(msg) {
       nowMs(); // settle accumulated time under the old settings first
       if (msg.paused !== undefined) vclock.paused = msg.paused;
       if (msg.speed !== undefined) vclock.speed = msg.speed;
+      break;
+    case "pace":
+      if (msg.on !== undefined) pace.on = !!msg.on;
+      if (msg.pySlow !== undefined) pace.pySlow = msg.pySlow;
+      if (msg.ctxSlow !== undefined) pace.ctxSlow = msg.ctxSlow;
+      if (msg.displayMs !== undefined) pace.displayMs = msg.displayMs;
+      break;
+    case "visibility":
+      setSuspended(!!msg.hidden);
       break;
     case "step":
       vclock.vms += msg.ms || 50; // one badge frame

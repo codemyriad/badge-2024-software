@@ -211,6 +211,22 @@ async function runCaptureQueue(items, { speed, settleMs, skip = () => false, onF
     });
   const withTimeout = (promise, ms) =>
     Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
+  // A hidden tab must not burn a core on thumbnails: between items, suspend
+  // the worker (it parks its Python timers) and hold the queue until the page
+  // is visible again. Only between items — a suspended worker answers no
+  // "swapped"/"captured" waits.
+  const whenVisible = () =>
+    new Promise((resolve) => {
+      if (document.visibilityState === "visible") return resolve();
+      worker.postMessage({ type: "visibility", hidden: true });
+      const onChange = () => {
+        if (document.visibilityState !== "visible") return;
+        document.removeEventListener("visibilitychange", onChange);
+        worker.postMessage({ type: "visibility", hidden: false });
+        resolve();
+      };
+      document.addEventListener("visibilitychange", onChange);
+    });
 
   try {
     const canvas = new OffscreenCanvas(240, 240);
@@ -221,6 +237,7 @@ async function runCaptureQueue(items, { speed, settleMs, skip = () => false, onF
     let swapSeq = 0;
     for (const item of items) {
       if (fatal || skip(item)) continue;
+      await whenVisible();
       const id = ++swapSeq;
       worker.postMessage({ type: "swap", src: item.src, id, carry: false });
       const swapped = await withTimeout(waitFor("swapped", id), ITEM_TIMEOUT);

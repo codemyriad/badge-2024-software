@@ -32,6 +32,8 @@ LIVE_FILE = "/live/app.py"
 
 sys.modules.setdefault("_time", __import__("time"))
 
+import _time  # the untouched stdlib clock — badge pacing times real work with it
+
 # Fakes shadow the stdlib (time, gc), modules is the real firmware.
 sys.path = ["/badge/fakes", "/badge/modules", "/badge/modules/lib"] + [
     p for p in sys.path if not p.startswith("/badge/")
@@ -96,6 +98,42 @@ from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 
 scheduler.a11y_handler = None  # no espeak in a browser; keeps draw loop quiet
 
+# --- badge pace: run as slow as the real hardware ----------------------------
+# A desktop is orders of magnitude faster than the badge's ESP32-S3, so the
+# unthrottled emulator can't answer "will this be smooth on hardware?". This
+# replaces app.App.run with a copy that (a) reports where each frame's time
+# really went and (b) sleeps whatever extra time chost computes the badge
+# would have needed (chost.paceWait — model + calibration constants live in
+# sim-worker.js; it returns 0 when pacing is off, making this a faithful
+# transcription of the firmware loop). The firmware file itself stays
+# unmodified; an app that overrides run() keeps its own loop, unpaced.
+
+import app as _appmod
+
+
+async def _paced_run(self, render_update):
+    last_time = time.ticks_ms()
+    while True:
+        frame_t0 = _time.perf_counter()
+        chost.frameReset()
+        cur_time = time.ticks_ms()
+        delta_ticks = time.ticks_diff(cur_time, last_time)
+        r = self.update(delta_ticks)
+        chost.noteUpdate(_time.perf_counter() - frame_t0)
+        if r is not False:
+            # The scheduler's render task draws + renders during this await;
+            # by the time it returns, this frame's draw/render times are in.
+            await render_update()
+        else:
+            await asyncio.sleep(0.05)
+        last_time = cur_time
+        wait = float(chost.paceWait(_time.perf_counter() - frame_t0))
+        if wait > 0:
+            await asyncio.sleep(wait)
+
+
+_appmod.App.run = _paced_run
+
 # Physical buttons A..F (top, clockwise) -> logical System buttons, same
 # mapping as modules/frontboards/twentyfour.py.
 _BUTTON_ORDER = ("UP", "RIGHT", "CONFIRM", "DOWN", "LEFT", "CANCEL")
@@ -151,7 +189,22 @@ def _instantiate(src):
         )
     except (TypeError, ValueError):
         takes_config = False
-    return cls(config=None) if takes_config else cls()
+    inst = cls(config=None) if takes_config else cls()
+
+    # Time draw() for the badge-pace model (update() is timed in _paced_run,
+    # the wasm render in fakes/_sim.py). Instance-level so _carry_state's
+    # scalar heuristic never sees it and a class overriding draw still works.
+    orig_draw = inst.draw
+
+    def _timed_draw(dctx):
+        t0 = _time.perf_counter()
+        try:
+            return orig_draw(dctx)
+        finally:
+            chost.noteDraw(_time.perf_counter() - t0)
+
+    inst.draw = _timed_draw
+    return inst
 
 
 _CARRY_TYPES = (int, float, bool, str)

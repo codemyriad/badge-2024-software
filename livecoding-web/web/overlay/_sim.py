@@ -13,6 +13,7 @@
 #   buttons : chost.buttons() bitmask, bits 0..5 = physical buttons A..F.
 #   IMU     : chost.acc(i) fed by the page (pointer tilt / device orientation).
 
+import _time
 import chost
 import ctx
 
@@ -169,6 +170,10 @@ def display_update(subctx):
 
     # Always return the (single) framebuffer to the pool: losing it to an
     # exception would freeze the screen for the rest of the session.
+    # The block is timed for the badge-pace model (chost.paceWait): this is
+    # the frame's wasm rasterisation + blit, the part that maps to the
+    # badge's C-side ctx render.
+    t0 = _time.perf_counter()
     try:
         ctx._wasm.ctx_render_ctx(subctx._ctx, c)
         ctx._wasm.ctx_destroy(subctx._ctx)
@@ -176,6 +181,7 @@ def display_update(subctx):
         chost.blit(fbm.get_output(fbp)[0])
     finally:
         fbm.put(fbp, c)
+        chost.noteRender(_time.perf_counter() - t0)
 
 
 def get_button_state(left):

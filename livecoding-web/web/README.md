@@ -104,6 +104,51 @@ Tildagon firmware and simulator running in the browser**:
 Everything runs in a Web Worker, so a runaway edit (`while True:`) can never
 freeze the editor — a watchdog reboots the badge with the last good code.
 
+### Badge pace (the 🐢 in the transport)
+
+A desktop runs this stack orders of magnitude faster than the badge's 240 MHz
+ESP32-S3, so an unthrottled emulator can't answer "will this be smooth on
+hardware?". Badge pace (on by default; 🐢/🐇 toggles it, persisted) makes the
+emulator run at the *estimated speed of a real badge*: `boot.py` patches
+`app.App.run` with a copy that measures where each frame's time actually
+went — Python in `update()`, Python in `draw()`, wasm in the ctx render —
+scales each by how much slower the badge is at that kind of work, and sleeps
+the difference (`paceWait` in `src/sim-worker.js`). Heavy code drags the
+frame rate down exactly as it would on hardware, and the fps stat becomes an
+estimate of hardware fps (shown as `≈N fps`). Delta-based animations keep
+their true wall-clock speed either way; badge time stays real time.
+
+The model is `T ≈ update·pySlow + max(0.05, draw·pySlow + render·ctxSlow +
+displayMs)` — the `0.05` is the firmware loop's own `render_update` sleep,
+which overlaps the render on hardware too. The three constants in
+`sim-worker.js` are **provisional calibration knobs, not measurements**. To
+calibrate against a real badge: run a demo on hardware, note its fps (the
+firmware's `display.get_fps()`, or count visually), compare with the `≈` fps
+here, and adjust live from the console without rebuilding:
+
+```js
+playground.send({ type: "pace", pySlow: 45, ctxSlow: 12, displayMs: 15 });
+```
+
+`pySlow` dominates update-heavy demos (`cellular`, `plasma`), `ctxSlow`
+render-heavy ones (many fills/strokes, e.g. `moire`), `displayMs` is the
+fixed per-frame cost of pushing pixels to the panel. Fit `pySlow` first on a
+Python-bound demo, then `ctxSlow` on a draw-bound one, then bake the values
+into `sim-worker.js`.
+
+### Background tabs cost (almost) nothing
+
+Browsers throttle hidden-page timers but **not** dedicated workers, so the
+badge used to keep rendering at full rate in a forgotten tab. Now the page
+reports visibility to the worker, which suspends the whole badge OS while
+hidden: every Python wakeup is scheduled through the worker's `setTimeout`
+(Pyodide's WebLoop), so a suspended worker simply parks new timer callbacks
+in a queue — the badge quiesces within a frame, badge time freezes, and on
+return the queue is flushed and the program resumes exactly where it
+stopped. The watchdog's pings are answered throughout (`onmessage` never
+sleeps), so a hidden tab is never mistaken for a wedged one. The thumbnail
+pre-gen worker parks between items the same way.
+
 The live-editing loop: each keystroke (debounced ~200 ms, ~33 ms while
 scrubbing a number) re-executes the source, instantiates the app class,
 migrates simple scalar state (`t`, `mode`, `speed`, …) from the running

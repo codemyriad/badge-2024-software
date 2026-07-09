@@ -52,6 +52,16 @@ const swapSrcById = new Map(); // in-flight swap id -> source we sent
 const reviveIds = new Set(); // swaps we initiated to revive after a crash
 let lastAutoRevive = 0;
 let currentSpeed = 1;
+// Badge pace: throttle the emulator to the estimated speed of real hardware,
+// so the fps readout predicts hardware fps. On by default — judging "will
+// this be smooth on a badge" is what the emulator is for; the 🐢/🐇 toggle
+// (persisted) gives full browser speed back.
+let badgePace = true;
+try {
+  badgePace = localStorage.getItem("tlp.pace.v1") !== "off";
+} catch {
+  /* private mode/quota: default stands, preference just won't persist */
+}
 let pongPending = false;
 let lastPingAt = 0;
 let isStale = false;
@@ -223,6 +233,12 @@ function spawnWorker(src) {
   if (src) requestSwap(src);
   if (paused) send({ type: "clock", paused: true });
   if (currentSpeed !== 1) send({ type: "clock", speed: currentSpeed });
+  send({ type: "pace", on: badgePace });
+  // A worker spawned (or respawned by the watchdog) in a hidden tab must not
+  // burn CPU until the tab is looked at again.
+  if (document.visibilityState !== "visible") {
+    send({ type: "visibility", hidden: true });
+  }
 }
 
 function onWorkerMessage(msg) {
@@ -307,7 +323,12 @@ function onWorkerMessage(msg) {
       renderLeds(msg.colors);
       break;
     case "stats":
-      $("#stat-fps").textContent = `${msg.fps} fps`;
+      // Under badge pace the frame rate IS the estimate of hardware fps —
+      // say so with the ≈ instead of presenting it as a measurement.
+      $("#stat-fps").textContent = msg.pace ? `≈${msg.fps} fps` : `${msg.fps} fps`;
+      $("#stat-fps").title = msg.pace
+        ? "estimated frame rate on a real badge (badge pace is on)"
+        : "emulator frame rate (badge pace is off — a real badge is slower)";
       $("#stat-t").textContent = `t ${msg.tSec.toFixed(1)}s`;
       break;
     case "print":
@@ -397,6 +418,26 @@ function bindTransport() {
   $("#btn-reset").addEventListener("click", () => {
     send({ type: "reset" });
   });
+  const paceBtn = $("#btn-pace");
+  const paintPace = () => {
+    paceBtn.textContent = badgePace ? "🐢" : "🐇";
+    paceBtn.setAttribute("aria-pressed", String(badgePace));
+    paceBtn.classList.toggle("on", badgePace);
+    paceBtn.title = badgePace
+      ? "badge pace: the emulator runs about as fast as a real badge — click for full speed"
+      : "full speed: the emulator runs much faster than a real badge — click to emulate badge speed";
+  };
+  paintPace();
+  paceBtn.addEventListener("click", () => {
+    badgePace = !badgePace;
+    paintPace();
+    send({ type: "pace", on: badgePace });
+    try {
+      localStorage.setItem("tlp.pace.v1", badgePace ? "on" : "off");
+    } catch {
+      /* non-persistent contexts: session-only toggle */
+    }
+  });
   const speed = $("#speed");
   // The design's slider has a lime fill up to the knob; a plain range input
   // only tints the thumb, so paint the track with a two-stop gradient.
@@ -476,6 +517,13 @@ async function main() {
 
   spawnWorker();
   startWatchdog();
+
+  // A backgrounded tab suspends the badge outright (the worker parks every
+  // Python wakeup and freezes badge time) — a forgotten editor tab must cost
+  // nothing. Everything resumes exactly where it stopped on return.
+  document.addEventListener("visibilitychange", () => {
+    send({ type: "visibility", hidden: document.visibilityState !== "visible" });
+  });
 
   // Assigned after initLibrary returns; the drawer's ⚡ quick actions can fire
   // before then and guard on it.

@@ -862,6 +862,11 @@ code {
 }
 #transport > button:hover:not(:disabled) { background: var(--btn-hover); }
 #transport > button:disabled { opacity: 0.35; cursor: default; }
+/* Badge-pace 🐢/🐇 is a latched mode: keep the lit state visibly different. */
+#btn-pace.on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-22);
+}
 
 #speed-wrap { flex: 1; display: flex; align-items: center; min-width: 40px; }
 #speed {
