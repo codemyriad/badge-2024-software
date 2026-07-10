@@ -39,9 +39,9 @@ await playground.previews.renderPreviewPack(playground.library.demoSources())
 
 ## Keep your own snippets
 
-The demos are read-only starting points. The moment you edit one, the toolbar
-lets you **save** it as your own snippet (they live in `localStorage`); from
-there **duplicate** variants, **rename**, **revert**. Unsaved edits autosave
+The demos are bundled starting points. The moment you edit one, it becomes
+your own local program (stored in `localStorage`); from there **duplicate**
+variants, **rename**, **revert**. Unsaved edits autosave
 as a draft keyed to what you were editing, so closing the tab never loses
 work. `＋ new` starts from a small template. The `⋯` menu **downloads a
 `.py`**, duplicates or deletes the open snippet, and **backs up all your

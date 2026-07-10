@@ -134,6 +134,11 @@ function setSuspended(hidden) {
 
 let screenCtx = null; // OffscreenCanvas 2d context
 let frameCount = 0;
+let generationSeq = 0;
+// Python reports probe/reset exceptions through chost, synchronously inside
+// these calls. Tag that report with the request that caused it so the page
+// never pins an old edit's error onto a newer document.
+let activeOperation = null; // { type: "swap", id, generation } | reset equivalent
 
 // ---------------------------------------------------------------------------
 // ctx.wasm — minimal WASI shim (verified: only clock/environ ever called)
@@ -346,7 +351,16 @@ function makeChost(wasm, pyodideFS) {
     },
 
     appError(json) {
-      post({ type: "apperror", ...JSON.parse(json) });
+      const error = JSON.parse(json);
+      if (error.kind === "swap" && activeOperation?.type === "swap") {
+        error.id = activeOperation.id;
+      } else if (error.kind === "swap" && activeOperation?.type === "reset") {
+        // reset_app() delegates to swap_app(carry=False), whose Python report
+        // is named "swap". To the UI it is a reset failure: the previous app
+        // and its exact source are still running.
+        error.kind = "reset";
+      }
+      post({ type: "apperror", ...error });
     },
   };
 }
@@ -421,17 +435,22 @@ async function boot() {
 
 function doSwap(src, carry = true, id = null) {
   let ok = false;
+  const generation = ++generationSeq;
+  activeOperation = { type: "swap", id, generation };
   try {
-    ok = swapFn(src, carry);
+    ok = swapFn(src, carry, generation);
   } catch (err) {
     post({
       type: "apperror",
       kind: "swap",
       message: String(err.message || err).split("\n").slice(-3).join("\n"),
       line: null,
+      id,
     });
+  } finally {
+    activeOperation = null;
   }
-  post({ type: "swapped", ok, id });
+  post({ type: "swapped", ok, id, generation: ok ? generation : null });
 }
 
 function handle(msg) {
@@ -439,9 +458,12 @@ function handle(msg) {
     case "swap":
       doSwap(msg.src, msg.carry !== false, msg.id ?? null);
       break;
-    case "reset":
+    case "reset": {
+      const generation = ++generationSeq;
+      activeOperation = { type: "reset", generation };
       try {
-        post({ type: "reset", ok: Boolean(resetFn()) });
+        const ok = Boolean(resetFn(generation));
+        post({ type: "reset", ok, generation: ok ? generation : null });
       } catch (err) {
         post({
           type: "apperror",
@@ -449,9 +471,12 @@ function handle(msg) {
           message: String(err.message || err),
           line: null,
         });
-        post({ type: "reset", ok: false });
+        post({ type: "reset", ok: false, generation: null });
+      } finally {
+        activeOperation = null;
       }
       break;
+    }
     case "buttons":
       input.pendingDown |= msg.bits & ~input.buttons;
       input.buttons = msg.bits;

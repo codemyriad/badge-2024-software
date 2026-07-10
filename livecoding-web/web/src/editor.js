@@ -251,12 +251,16 @@ function openSlider(view, tok) {
 
   const pop = document.createElement("div");
   pop.className = "cm-slider-pop";
+  pop.setAttribute("role", "group");
+  pop.setAttribute("aria-label", "Adjust number");
   const range = document.createElement("input");
   range.type = "range";
   range.min = String(lo);
   range.max = String(hi);
   range.step = String(step);
   range.value = String(startValue);
+  range.setAttribute("aria-label", "Number value");
+  range.setAttribute("aria-valuetext", formatNumber(startValue, outDecimals));
   const val = document.createElement("span");
   val.className = "cm-slider-val";
   val.textContent = formatNumber(startValue, outDecimals);
@@ -274,7 +278,9 @@ function openSlider(view, tok) {
 
   range.addEventListener("input", () => {
     const v = parseFloat(range.value);
-    val.textContent = formatNumber(v, outDecimals);
+    const text = formatNumber(v, outDecimals);
+    val.textContent = text;
+    range.setAttribute("aria-valuetext", text);
     apply(v, false);
   });
 
@@ -299,8 +305,15 @@ function openSlider(view, tok) {
   };
   // Defer so the tap that opened us doesn't immediately close it.
   setTimeout(() => document.addEventListener("pointerdown", onOutside, true), 0);
+  range.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    ev.preventDefault();
+    closeActiveSlider();
+    view.focus();
+  });
 
   activeSlider = close;
+  range.focus({ preventScroll: true });
 }
 
 // A literal that is one channel of a colour swatch (an (r,g,b) tuple or a
@@ -558,6 +571,10 @@ class SwatchWidget extends WidgetType {
     el.className = "cm-color-swatch";
     el.style.background = this.hex;
     el.title = "pick a colour";
+    el.tabIndex = 0;
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-label", `Pick colour ${this.hex}`);
+    const open = () => openPicker(view, el, this.hex, this.nums);
     // pointerdown, not mousedown: on touch the synthesized mousedown may never
     // fire on a tiny inline widget, and it wouldn't carry the user-activation
     // the native colour picker needs. pointerdown covers mouse + touch + pen.
@@ -565,7 +582,13 @@ class SwatchWidget extends WidgetType {
       if (ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
-      openPicker(view, el, this.hex, this.nums);
+      open();
+    });
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      open();
     });
     return el;
   }
@@ -580,6 +603,7 @@ function openPicker(view, anchor, hex, nums) {
   input.type = "color";
   input.className = "cm-color-input";
   input.value = hex;
+  input.setAttribute("aria-label", "Choose colour");
   const rect = anchor.getBoundingClientRect();
   input.style.position = "fixed";
   input.style.left = rect.left + "px";
@@ -670,6 +694,10 @@ const swatchTheme = EditorView.baseTheme({
     cursor: "pointer",
     touchAction: "none",
   },
+  ".cm-color-swatch:focus-visible": {
+    outline: "2px solid #aecb3a",
+    outlineOffset: "2px",
+  },
   // A tiny inline chip is a hard tap target — enlarge it on touch screens.
   "@media (pointer: coarse)": {
     ".cm-color-swatch": {
@@ -744,12 +772,32 @@ class PickWidget extends WidgetType {
     const el = document.createElement("span");
     el.className = "cm-pick" + (this.active ? " cm-pick-on" : "");
     el.textContent = (this.active ? "◉ " : "○ ") + this.label;
-    el.title = this.active ? "running — tap another to switch" : `tap to run: ${this.label}`;
+    el.title = this.active ? "selected — tap another to switch" : `tap to select: ${this.label}`;
+    el.tabIndex = 0;
+    el.dataset.pickLine = String(this.lineNo);
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-pressed", String(this.active));
+    el.setAttribute(
+      "aria-label",
+      this.active ? `${this.label}, selected` : `Select ${this.label}`,
+    );
+    const pick = () => pickChoice(view, this.lineNo);
     el.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
-      pickChoice(view, this.lineNo);
+      pick();
+    });
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      pick();
+      requestAnimationFrame(() => {
+        view.dom
+          .querySelector(`.cm-pick[data-pick-line="${this.lineNo}"]`)
+          ?.focus({ preventScroll: true });
+      });
     });
     return el;
   }
@@ -834,6 +882,10 @@ const pickTheme = EditorView.baseTheme({
     touchAction: "none",
   },
   ".cm-pick:hover": { borderColor: "rgba(255,255,255,0.4)", color: "#e8e8e5" },
+  ".cm-pick:focus-visible": {
+    outline: "2px solid #aecb3a",
+    outlineOffset: "2px",
+  },
   ".cm-pick-on": {
     color: "#10130a",
     background: "#aecb3a",
@@ -1165,8 +1217,8 @@ const editorConfigs = new WeakMap();
 const editableComp = new Compartment();
 
 // Make the buffer read-only (or writable again). Read-only apps (a compiled
-// .mpy pulled from the badge) can be viewed and copied but not edited — the
-// only edit path is "save a copy locally", which forks into a real snippet.
+// .mpy pulled from the badge) show explanatory text but cannot be edited,
+// because the device does not contain their Python source.
 export function setEditable(view, editable) {
   const config = editorConfigs.get(view);
   if (config) config.editable = editable;
@@ -1211,7 +1263,7 @@ export function createEditor({
       // Persistence and dirty tracking must be synchronous. A separate debounce
       // is only appropriate for the expensive emulator swap; otherwise a quick
       // document switch or tab close can discard the last keystrokes.
-      onChange(source);
+      onChange(source, {run: true});
       const isDirect = update.transactions.some(
         (tr) => tr.isUserEvent("input.scrub") || tr.isUserEvent("input.pick"));
       scheduleRun(source, isDirect ? 33 : debounceMs);
@@ -1228,9 +1280,9 @@ export function createEditor({
     extensions,
     editable: true,
     cancelPending: () => clearTimeout(timer),
-    documentLoaded(source) {
-      onChange(source);
-      onRun(source);
+    documentLoaded(source, {run = true} = {}) {
+      onChange(source, {run});
+      if (run) onRun(source);
     },
   });
   return view;
@@ -1256,7 +1308,7 @@ export function clearRuntimeError(view) {
 // Load a different logical document. A fresh EditorState deliberately resets
 // undo/redo: allowing Ctrl+Z to cross a snippet boundary restores the previous
 // script's text while the library still attributes it to the new script.
-export function replaceDoc(view, text) {
+export function replaceDoc(view, text, {run = true} = {}) {
   closeActiveSlider();
   const config = editorConfigs.get(view);
   if (!config) {
@@ -1275,5 +1327,5 @@ export function replaceDoc(view, text) {
   // current mode so replacing a compiled on-badge app cannot accidentally
   // make its buffer writable.
   setEditable(view, config.editable);
-  config.documentLoaded(text);
+  config.documentLoaded(text, {run});
 }

@@ -13,10 +13,9 @@
 // getPorts() can list an authorized-but-currently-unplugged badge, so a fresh
 // load is optimistic; a `disconnect` corrects it the moment the badge leaves.
 //
-// The pill also gates the amber "Flash to badge" button: with no WebSerial at
-// all (Firefox/Safari) flashing can't work, so the button is disabled and the
-// pill says so. When WebSerial IS present the button stays enabled even while
-// disconnected — clicking it (or the pill) is how you pick and connect a badge.
+// The pill also gates the amber "Flash to badge" button: flashing needs both
+// WebSerial and source for the current program. When both are available the
+// button stays enabled while disconnected; clicking it is how you connect.
 
 import { serialSupported, requestBadgePort } from "./serial.js";
 
@@ -40,7 +39,7 @@ export function initDevice() {
   const mock = new URLSearchParams(location.search).has("mockserial");
   const supported = serialSupported() || mock;
 
-  const state = { connected: mock };
+  const state = { connected: mock, sourceAvailable: true };
 
   function render() {
     if (!supported) {
@@ -54,8 +53,10 @@ export function initDevice() {
         "Flashing needs WebSerial (Chrome or Edge on a computer).";
       return;
     }
-    flashBtn.disabled = false;
-    flashBtn.title = "write this program to a hexpansion EEPROM over USB";
+    flashBtn.disabled = !state.sourceAvailable;
+    flashBtn.title = state.sourceAvailable
+      ? "write this program to a hexpansion EEPROM over USB"
+      : "this compiled app has no source code to flash";
     if (state.connected) {
       pill.classList.add("connected");
       pill.classList.remove("can-connect");
@@ -118,6 +119,10 @@ export function initDevice() {
     // QA hook: force a state without real hardware.
     setConnected(v) {
       state.connected = !!v;
+      render();
+    },
+    setSourceAvailable(available) {
+      state.sourceAvailable = Boolean(available);
       render();
     },
   };

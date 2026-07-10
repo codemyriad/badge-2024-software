@@ -29,7 +29,7 @@
   <div id="stage">
     <section id="editor-pane">
       <div id="toolbar">
-        <span id="run-dot" title="the badge is running this code"></span>
+        <span id="run-dot" role="img" aria-label="Preview is starting" title="Preview is starting"></span>
         <input id="snip-name" spellcheck="false" autocomplete="off" aria-label="program name">
         <span id="prov-chip" hidden></span>
         <span id="dirty-dot" title="unsaved edits (autosaved as a draft)" hidden>●</span>
@@ -37,7 +37,6 @@
         <span id="size-badge"></span>
         <button id="btn-revert" class="tbtn tbtn-text" title="discard edits, back to the saved version" hidden>revert</button>
         <button id="btn-save" class="tbtn">save</button>
-        <button id="btn-edit-copy" class="tbtn tbtn-lime" hidden>✎ edit a copy</button>
         <button id="btn-save-local" class="tbtn" title="fork this into your own programs" hidden>save a copy locally</button>
         <button id="btn-save-badge" class="tbtn tbtn-amber" title="write this back to the app on the badge over USB" hidden>↥ save to badge</button>
         <details id="lib-menu">
@@ -46,12 +45,14 @@
             <button id="menu-download">download .py</button>
             <button id="menu-fork">duplicate as a new program</button>
             <button id="menu-delete" hidden>delete this program</button>
-            <hr>
+            <hr id="menu-program-divider">
             <button id="menu-export">back up all programs</button>
           </div>
         </details>
       </div>
-      <div id="editor-banner" hidden></div>
+      <div id="run-status" role="status" aria-live="polite" hidden>
+        <span id="run-status-text"></span>
+      </div>
       <div id="editor"></div>
     </section>
 
@@ -60,7 +61,6 @@
         <div id="badge">
           <canvas id="screen" width="240" height="240"></canvas>
           <div id="screen-boot" hidden></div>
-          <div id="stale-dot" title="the badge is running older code than shown" hidden>●</div>
         </div>
       </div>
 
@@ -69,9 +69,9 @@
       </div>
 
       <div id="transport">
-        <button id="btn-pause" title="pause badge time">❚❚</button>
-        <button id="btn-step" title="advance one frame (50 ms)" disabled>⏭</button>
-        <button id="btn-reset" title="restart the app (fresh state)">↺</button>
+        <button id="btn-pause" title="pause badge time" aria-label="Pause preview">❚❚</button>
+        <button id="btn-step" title="advance one frame (50 ms)" aria-label="Advance one frame" disabled>⏭</button>
+        <button id="btn-reset" title="restart the app (fresh state)" aria-label="Reset preview">↺</button>
         <div id="time-controls">
           <label id="pace-wrap">
             <input id="pace" type="checkbox" checked>
@@ -79,7 +79,7 @@
           </label>
           <div id="speed-row">
             <label id="speed-wrap" title="badge time multiplier">
-              <input id="speed" type="range" min="-1" max="0.602" step="0.05" value="0">
+              <input id="speed" type="range" min="-1" max="0.602" step="0.05" value="0" aria-label="badge time multiplier">
             </label>
             <span id="speed-label">1.0×</span>
           </div>
@@ -155,7 +155,7 @@
       <div>A <code>#&nbsp;0&lt;x&lt;1</code> comment sets a number's slider range.</div></div>
     <div class="info-row"><span class="info-glyph info-dot">●</span>
       <div>If an edit breaks, the badge keeps running the <b>last working code</b>
-        (● marks that) and the error is pinned to its line.</div></div>
+        while the preview status turns amber and the error is pinned to its line.</div></div>
     <div class="info-row"><span class="info-glyph">💾</span>
       <div>Edits autosave as drafts; <kbd>Ctrl</kbd>+<kbd>S</kbd> keeps them as a program.</div></div>
   </div>

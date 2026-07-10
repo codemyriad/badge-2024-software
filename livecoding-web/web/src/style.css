@@ -489,7 +489,7 @@ main {
 }
 .badge-reread:hover { color: #93bdf2; }
 
-/* The "on badge" tag + lock glyph on a badge app's card. */
+/* The "on badge" and compiled-format tags on a badge app's card. */
 .card-tag {
   font-family: var(--mono);
   font-size: 9.5px;
@@ -501,7 +501,11 @@ main {
   margin-left: 6px;
   white-space: nowrap;
 }
-.card-lock { color: var(--dim); font-size: 10px; margin-left: 6px; }
+.card-format {
+  color: var(--dim);
+  font: 9.5px var(--mono);
+  margin-left: 6px;
+}
 
 /* --- demo card (row layout) --------------------------------------------------------- */
 .card {
@@ -640,10 +644,27 @@ main {
   cursor: help;
 }
 #run-dot.stale {
-  background: var(--error);
-  box-shadow: 0 0 8px rgba(224, 122, 122, 0.6);
-  animation: pulse 1.2s ease-in-out infinite;
+  background: var(--warn);
+  box-shadow: 0 0 8px rgba(216, 178, 74, 0.65);
 }
+#run-dot.pending {
+  background: var(--warn);
+  box-shadow: 0 0 8px rgba(216, 178, 74, 0.55);
+}
+
+#run-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 6px 18px;
+  border-bottom: 1px solid rgba(216, 178, 74, 0.22);
+  color: #d7c183;
+  background: rgba(216, 178, 74, 0.08);
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+#run-status[hidden] { display: none; }
 
 #snip-name {
   font: inherit;
@@ -670,8 +691,7 @@ main {
 
 #dirty-dot { color: var(--warn); flex: none; font-size: 12px; }
 
-/* Provenance chip — where the current buffer came from. Its dot/lock, colour
-   and text swap by provenance (local | fork | sample | badge | badge-ro). */
+/* Provenance chip — where the current buffer came from. */
 #prov-chip {
   flex: none;
   display: flex;
@@ -695,16 +715,10 @@ main {
   background: var(--badge-blue);
   box-shadow: 0 0 6px rgba(47, 111, 240, 0.7);
 }
-/* sample + badge-ro read as chips with their own tint + border. */
-#prov-chip.sample, #prov-chip.badge-ro, #prov-chip.badge {
+#prov-chip.badge-ro, #prov-chip.badge {
   font-size: 11px;
   border-radius: 5px;
   padding: 2px 8px;
-}
-#prov-chip.sample {
-  color: #d8b24a;
-  background: rgba(216, 178, 74, 0.1);
-  border: 1px solid rgba(216, 178, 74, 0.3);
 }
 #prov-chip.badge-ro {
   color: var(--muted);
@@ -725,41 +739,13 @@ main {
   padding: 2px 7px;
 }
 
-/* Lime + amber toolbar action variants (edit-a-copy / save-to-badge). */
-.tbtn-lime {
-  color: var(--accent-text);
-  border-color: var(--accent-border);
-  background: var(--accent-14);
-}
-.tbtn-lime:hover:not(:disabled) { background: var(--accent-22); }
+/* Amber toolbar action variant for writing source back to a badge. */
 .tbtn-amber {
   color: var(--flash);
   border-color: var(--flash-border);
   background: var(--flash-16);
 }
 .tbtn-amber:hover:not(:disabled) { background: var(--flash-26); }
-
-/* Header banner between the toolbar and the code, in certain provenance states. */
-#editor-banner {
-  flex: none;
-  padding: 9px 18px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  border-bottom: 1px solid var(--line-07);
-}
-#editor-banner[hidden] { display: none; }
-#editor-banner.amber {
-  color: #c9b478;
-  background: rgba(216, 178, 74, 0.07);
-  border-bottom-color: rgba(216, 178, 74, 0.18);
-}
-#editor-banner.blue {
-  color: #93bdf2;
-  background: rgba(47, 111, 240, 0.06);
-  border-bottom-color: rgba(47, 111, 240, 0.18);
-}
-#editor-banner b { color: #c3d9f7; font-weight: 600; }
-#editor-banner.amber b { color: #e3d09a; }
 
 .tbtn {
   flex: none;
@@ -947,16 +933,6 @@ code {
 #screen-boot.error { color: var(--error); }
 /* the explicit display:flex above would defeat the hidden attribute */
 #screen-boot[hidden] { display: none; }
-
-#stale-dot {
-  position: absolute;
-  left: 63%;
-  top: 36%;
-  color: var(--error);
-  font-size: 0.9rem;
-  animation: pulse 1.2s ease-in-out infinite;
-}
-@keyframes pulse { 50% { opacity: 0.25; } }
 
 .led {
   position: absolute;

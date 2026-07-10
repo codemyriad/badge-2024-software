@@ -18,6 +18,8 @@ export function initBadge({ mock = false } = {}) {
   const fs = initBadgeFs({ mock });
   const dialog = $("#badge-dialog");
   let session = null; // the in-flight operation's dialog state (see run())
+  let activeWork = null; // persists after dialog cancellation until serial cleanup ends
+  const closingSessions = []; // auto-close events can land after the next session starts
 
   function renderLog(s) {
     if (!s.log.length) return "";
@@ -80,8 +82,22 @@ export function initBadge({ mock = false } = {}) {
     s.errorKind = "";
     render();
     const guard = () => session === s; // a close/replace abandons this attempt
-    try {
-      const result = await s.work({
+    // Closing a dialog cannot cancel a WebSerial transaction already in
+    // progress. A newly requested operation waits for that cleanup instead of
+    // opening the same port concurrently.
+    const priorWork = activeWork;
+    if (priorWork) {
+      s.status = "waiting for the previous badge operation to finish…";
+      render();
+      try {
+        await priorWork;
+      } catch {
+        // Its own attempt owns the error; this session only needs the gate.
+      }
+      if (!guard()) return;
+    }
+    const work = Promise.resolve().then(() =>
+      s.work({
         anyDevice: s.anyDevice,
         onProgress: (text) => {
           if (!guard()) return;
@@ -93,7 +109,11 @@ export function initBadge({ mock = false } = {}) {
           s.log.push({ text, cls });
           render();
         },
-      });
+      })
+    );
+    activeWork = work;
+    try {
+      const result = await work;
       if (!guard()) return;
       s.resolve(result);
       s.resolved = true;
@@ -102,7 +122,10 @@ export function initBadge({ mock = false } = {}) {
         render();
       } else {
         session = null;
-        if (dialog.open) dialog.close();
+        if (dialog.open) {
+          closingSessions.push(s);
+          dialog.close();
+        }
       }
     } catch (err) {
       if (!guard()) return;
@@ -110,10 +133,15 @@ export function initBadge({ mock = false } = {}) {
       s.errorKind = err?.kind || "";
       s.phase = "error";
       render();
+    } finally {
+      if (activeWork === work) activeWork = null;
     }
   }
 
   function run({ title, icon, work, done }) {
+    if (session) {
+      return Promise.reject(new Error("another badge operation is already open"));
+    }
     return new Promise((resolve, reject) => {
       session = {
         title, icon, work, done,
@@ -129,8 +157,12 @@ export function initBadge({ mock = false } = {}) {
   // serial session still finishes and reboots; its late result is ignored via
   // the guard). Only reject the caller's promise if it never resolved.
   dialog.addEventListener("close", () => {
-    const s = session;
-    session = null;
+    // An auto-closing read can resolve and the caller can start its next read
+    // before the browser dispatches this close event. Associate that delayed
+    // event with the session that requested it, never the newly opened one.
+    const autoClosed = closingSessions.shift();
+    const s = autoClosed || session;
+    if (!autoClosed) session = null;
     if (s && !s.resolved) s.reject(new Error("cancelled"));
   });
 

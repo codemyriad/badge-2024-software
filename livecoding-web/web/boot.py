@@ -16,8 +16,8 @@
 #   reset_app()    fresh instance, no state carry-over.
 #
 # Errors -- both swap failures and runtime crashes the scheduler catches --
-# are routed to chost.appError() as JSON {kind, message, line} so the editor
-# can pin a diagnostic to the offending line.
+# are routed to chost.appError() with their accepted app generation so the
+# editor can pin a diagnostic without blaming a newer program.
 
 import importlib
 import json
@@ -64,15 +64,29 @@ os.makedirs("/live", exist_ok=True)
 
 def _report(kind, exc):
     """Send an exception to the editor with the line number of the deepest
-    frame that lives in the live-edited file."""
+    frame that lives in the live-edited file and that app's generation."""
     line = None
-    for frame in traceback.extract_tb(exc.__traceback__):
-        if frame.filename == LIVE_FILE:
-            line = frame.lineno
+    generation = None
+    tb = exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if frame.f_code.co_filename == LIVE_FILE:
+            line = tb.tb_lineno
+            generation = frame.f_globals.get("__live_generation__")
+        tb = tb.tb_next
     if line is None and isinstance(exc, SyntaxError) and exc.filename == LIVE_FILE:
         line = exc.lineno
     message = "".join(traceback.format_exception_only(exc)).strip()
-    chost.appError(json.dumps({"kind": kind, "message": message, "line": line}))
+    chost.appError(
+        json.dumps(
+            {
+                "kind": kind,
+                "message": message,
+                "line": line,
+                "generation": generation,
+            }
+        )
+    )
     print(f"[{kind}] {message}", file=sys.stderr)
 
 
@@ -157,11 +171,20 @@ async def _input_pump():
         await asyncio.sleep(0.03)
 
 
-_state = {"app": None, "src": None, "task": None, "input_task": None}
+_state = {
+    "app": None,
+    "src": None,
+    "task": None,
+    "input_task": None,
+}
 
 
-def _instantiate(src):
-    ns = {"__name__": "__live__", "__file__": LIVE_FILE}
+def _instantiate(src, generation=None):
+    ns = {
+        "__name__": "__live__",
+        "__file__": LIVE_FILE,
+        "__live_generation__": generation,
+    }
     code = compile(src, LIVE_FILE, "exec")
     exec(code, ns)
     cls = ns.get("__app_export__")
@@ -275,7 +298,7 @@ def _restore_queue(snapshot):
     queue._upd_jnevt(0)
 
 
-def _instantiate_candidate(src, queue_before):
+def _instantiate_candidate(src, queue_before, generation=None):
     """Instantiate without letting constructor events escape before commit.
 
     Successful constructor events are returned for replay once the candidate
@@ -283,7 +306,7 @@ def _instantiate_candidate(src, queue_before):
     """
     queued, _ = queue_before
     try:
-        instance = _instantiate(src)
+        instance = _instantiate(src, generation)
         events = list(eventbus.event_queue._queue[len(queued) :])
         return instance, events
     finally:
@@ -334,7 +357,7 @@ def _clear_leds():
     sim.leds_update()
 
 
-def swap_app(src, carry=True):
+def swap_app(src, carry=True, generation=None):
     """Called (synchronously, via a PyProxy) by the worker on every edit.
     Returns True if the new code took over, False if the old app kept running."""
     old = _state["app"]
@@ -345,7 +368,7 @@ def swap_app(src, carry=True):
     constructor_events = []
     probe_events = []
     try:
-        new, constructor_events = _instantiate_candidate(src, queue_before)
+        new, constructor_events = _instantiate_candidate(src, queue_before, generation)
         if old is not None and carry:
             _carry_state(old, new)
         try:
@@ -358,7 +381,7 @@ def swap_app(src, carry=True):
             # rejecting a possibly-valid edit.
             _discard_new_handlers(previous_handlers)
             _discard_new_tasks(previous_tasks)
-            new, constructor_events = _instantiate_candidate(src, queue_before)
+            new, constructor_events = _instantiate_candidate(src, queue_before, generation)
             probe_events = _probe(new)
         # LIVE_FILE is the reset source and must always describe the accepted
         # app. A rejected candidate used to overwrite it before validation,
@@ -386,12 +409,12 @@ def swap_app(src, carry=True):
     return True
 
 
-def reset_app():
+def reset_app(generation=None):
     """Fresh instance of the current code, no state carry-over."""
     src = _state["src"]
     if src is None:
         return False
-    return swap_app(src, carry=False)
+    return swap_app(src, carry=False, generation=generation)
 
 
 def boot():

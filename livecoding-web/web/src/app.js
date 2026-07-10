@@ -42,7 +42,12 @@ const BUTTONS = [
 // ---------------------------------------------------------------------------
 let worker = null;
 let workerReady = false;
-let lastGoodSrc = null; // last source the badge accepted
+// `runningSrc` belongs to the current Worker. `lastGoodSrc` is only recovery
+// history: carrying it across a Worker reboot is useful, but claiming that the
+// new Worker is already running it is not.
+let runningSrc = null;
+let runningGeneration = null;
+let lastGoodSrc = null;
 let buttonBits = 0;
 let paused = false;
 let library = null;
@@ -63,13 +68,18 @@ try {
 }
 let pongPending = false;
 let lastPingAt = 0;
-let isStale = false;
+let isStale = true;
 let captureTimer = null;
 let pregenStarted = false;
 let bootTimer = null;
 let stabilityTimer = null;
 let runtimeFailedSrc = null;
 let desiredSrc = null;
+let editorSrc = null;
+let desiredPending = false;
+let previewUnavailable = false;
+let diagnosticSrc = null;
+let diagnosticKind = null;
 let retryDesiredOnRecovery = false;
 let recoveryRejectedSrc = null;
 let lastRecoverySrc = null;
@@ -202,15 +212,73 @@ function send(msg) {
   worker?.postMessage(msg);
 }
 
-function requestSwap(src, { trackDesired = true } = {}) {
-  if (trackDesired) {
-    if (desiredSrc !== src) {
-      consecutiveRecoveries = 0;
-      lastRecoverySrc = null;
+function clearDiagnostic() {
+  if (editor) clearRuntimeError(editor);
+  diagnosticSrc = null;
+  diagnosticKind = null;
+}
+
+function showDiagnosticFor(src, kind, line, message) {
+  if (!editor || previewUnavailable || src == null || src !== editorSrc) return false;
+  showRuntimeError(editor, line ?? 1, message);
+  diagnosticSrc = src;
+  diagnosticKind = kind;
+  return true;
+}
+
+// Called by the editor's immediate change hook, before the debounced emulator
+// swap. This makes the dot truthful while the user is typing rather than only
+// after the Worker eventually sees the edit.
+function noteEditorSource(src, { run = true } = {}) {
+  const changed = editorSrc !== src || previewUnavailable !== !run;
+  editorSrc = src;
+  previewUnavailable = !run;
+
+  if (!run) {
+    desiredPending = false;
+    clearTimeout(captureTimer);
+    if (changed) {
+      runtimeFailedSrc = null;
+      clearDiagnostic();
     }
-    desiredSrc = src;
+    renderRunState();
+    return;
   }
-  if (src !== lastGoodSrc) setStale(true);
+
+  if (desiredSrc !== src) {
+    desiredSrc = src;
+    consecutiveRecoveries = 0;
+    lastRecoverySrc = null;
+    runtimeFailedSrc = null;
+    if (diagnosticSrc !== null && diagnosticSrc !== src) clearDiagnostic();
+  }
+  const queuedLast = [...swapSrcById.values()].at(-1);
+  desiredPending = Boolean(src.trim()) && (
+    runningSrc !== src || (queuedLast !== undefined && queuedLast !== src)
+  );
+  if (!src.trim()) clearTimeout(captureTimer);
+  renderRunState();
+}
+
+function requestSwap(src, { trackDesired = true } = {}) {
+  if (trackDesired) noteEditorSource(src);
+  if (!src.trim()) {
+    desiredPending = false;
+    renderRunState();
+    return;
+  }
+  if (workerReady && src === runningSrc && swapSrcById.size === 0) {
+    desiredPending = false;
+    renderRunState();
+    return;
+  }
+  if ([...swapSrcById.values()].at(-1) === src) {
+    desiredPending = true;
+    renderRunState();
+    return;
+  }
+  if (src !== runningSrc) desiredPending = true;
+  renderRunState();
   if (!worker) {
     spawnWorker(src);
     return;
@@ -220,11 +288,13 @@ function requestSwap(src, { trackDesired = true } = {}) {
   send({ type: "swap", src, id });
 }
 
-function noteAcceptedSource(src) {
+function noteAcceptedSource(src, generation) {
+  runningSrc = src;
+  runningGeneration = generation ?? null;
   lastGoodSrc = src;
   clearTimeout(stabilityTimer);
   stabilityTimer = setTimeout(() => {
-    if (!workerReady || lastGoodSrc !== src) return;
+    if (!workerReady || runningSrc !== src) return;
     const old = stableSources.indexOf(src);
     if (old >= 0) stableSources.splice(old, 1);
     stableSources.push(src);
@@ -249,6 +319,8 @@ function bootStatus(text, isError = false) {
 
 function spawnWorker(src) {
   workerReady = false;
+  runningSrc = null;
+  runningGeneration = null;
   pongPending = false;
   clearTimeout(bootTimer);
   clearTimeout(stabilityTimer);
@@ -260,6 +332,7 @@ function spawnWorker(src) {
   }
   swapSrcById.clear();
   clearTimeout(captureTimer); // don't snapshot a badge that is mid-reboot
+  renderRunState();
 
   // transferControlToOffscreen is once-per-element: rebuild the canvas node.
   const old = $("#screen");
@@ -270,6 +343,7 @@ function spawnWorker(src) {
   worker = new Worker(new URL(`./sim-worker.js?b=${BUILD}`, import.meta.url), {
     type: "module",
   });
+  renderRunState();
   const spawned = worker;
   worker.onmessage = (ev) => onWorkerMessage(ev.data);
   worker.onerror = (ev) => {
@@ -304,7 +378,13 @@ function spawnWorker(src) {
 function failWorkerBoot(message) {
   clearTimeout(bootTimer);
   workerReady = false;
+  runningSrc = null;
+  runningGeneration = null;
+  desiredPending = false;
+  retryDesiredOnRecovery = false;
+  recoveryRejectedSrc = null;
   pongPending = false;
+  swapSrcById.clear();
   if (worker) {
     worker.onmessage = null;
     worker.onerror = null;
@@ -314,6 +394,7 @@ function failWorkerBoot(message) {
   }
   bootStatus("badge failed to boot — see console panel", true);
   logConsole(message, "err");
+  renderRunState();
 }
 
 function recoverWorker(message, { failedSrc = null, sourceFailed = false } = {}) {
@@ -335,12 +416,12 @@ function recoverWorker(message, { failedSrc = null, sourceFailed = false } = {})
   if (consecutiveRecoveries > 3) {
     retryDesiredOnRecovery = false;
     failWorkerBoot("badge repeatedly crashed while recovering; edit the code or press reset to retry");
-    setStale(true);
     return;
   }
 
   retryDesiredOnRecovery = true;
   recoveryRejectedSrc = failedSrc;
+  desiredPending = Boolean(source);
   spawnWorker(source);
 }
 
@@ -354,6 +435,7 @@ function onWorkerMessage(msg) {
       bootedOnce = true;
       clearTimeout(bootTimer);
       bootStatus("");
+      renderRunState();
       // Once the visible badge is comfortably up, fill in gallery thumbnails
       // that have never been captured (throwaway background worker).
       if (!pregenStarted) {
@@ -368,41 +450,83 @@ function onWorkerMessage(msg) {
       const sent = swapSrcById.get(msg.id);
       swapSrcById.delete(msg.id);
       if (msg.ok && sent !== undefined) {
-        noteAcceptedSource(sent);
+        noteAcceptedSource(sent, msg.generation);
         if (sent === desiredSrc && sent !== lastRecoverySrc) {
           consecutiveRecoveries = 0;
           lastRecoverySrc = null;
         }
-        if (sent === editor.state.doc.toString()) {
+        const isVisibleSource =
+          !previewUnavailable &&
+          sent === editorSrc &&
+          swapSrcById.size === 0;
+        if (isVisibleSource) {
+          desiredPending = false;
           // Keep a delayed-crash diagnostic pinned when recovery retries the
           // same source. A genuinely new accepted edit clears it.
           if (runtimeFailedSrc !== sent) {
             runtimeFailedSrc = null;
-            clearRuntimeError(editor);
+            clearDiagnostic();
           }
-          setStale(false);
           // Thumbnail: snapshot the screen once the app has ~3 s of life in
           // it. The key/hash ride along and come back with the frame, so a
           // capture that outlives a script switch can't be filed under the
           // wrong card (the worker answers in message order; by receipt time
           // a mismatched tag or a stale badge means "drop it").
           scheduleCapture(sent);
-        } else {
-          setStale(true);
         }
         if (retryDesiredOnRecovery) {
           retryDesiredOnRecovery = false;
           const retry = desiredSrc;
           const rejected = recoveryRejectedSrc;
           recoveryRejectedSrc = null;
-          const alreadyQueued = [...swapSrcById.values()].includes(retry);
-          if (retry?.trim() && retry !== sent && retry !== rejected && !alreadyQueued) {
+          const alreadyQueued = [...swapSrcById.values()].at(-1) === retry;
+          if (
+            !previewUnavailable &&
+            retry?.trim() &&
+            retry !== sent &&
+            retry !== rejected &&
+            !alreadyQueued
+          ) {
+            desiredPending = true;
             requestSwap(retry, { trackDesired: false });
+          } else if (!alreadyQueued && retry !== runningSrc) {
+            desiredPending = false;
           }
         }
-      } else if (!msg.ok) {
-        setStale(true);
+      } else if (!msg.ok && sent !== undefined) {
+        // A result for an edit that has already been superseded must not turn
+        // the newer edit into a failure. Its immediate change hook already
+        // left the newer source in the pending state.
+        if (
+          !previewUnavailable &&
+          sent === desiredSrc &&
+          sent === editorSrc &&
+          swapSrcById.size === 0
+        ) {
+          desiredPending = false;
+        }
+        // A fallback can itself fail its fresh-instance probe. Once all swaps
+        // from that recovery are exhausted, either try the newer visible edit
+        // or settle the state; never leave a request pending with no work.
+        if (retryDesiredOnRecovery && swapSrcById.size === 0) {
+          const retry = desiredSrc;
+          const rejected = recoveryRejectedSrc;
+          retryDesiredOnRecovery = false;
+          recoveryRejectedSrc = null;
+          if (
+            !previewUnavailable &&
+            retry?.trim() &&
+            retry !== sent &&
+            retry !== rejected
+          ) {
+            desiredPending = true;
+            requestSwap(retry, { trackDesired: false });
+          } else {
+            desiredPending = false;
+          }
+        }
       }
+      renderRunState();
       break;
     }
     case "captured": {
@@ -430,22 +554,57 @@ function onWorkerMessage(msg) {
       break;
     }
     case "apperror": {
+      if (msg.kind === "swap") {
+        const failedSrc = swapSrcById.get(msg.id);
+        const latestSwapId = [...swapSrcById.keys()].at(-1);
+        // The Worker tags probe/compile errors with their swap id. Ignore a
+        // diagnostic whose source has already been replaced in the editor.
+        if (
+          msg.id === latestSwapId &&
+          failedSrc !== undefined &&
+          failedSrc === desiredSrc &&
+          failedSrc === editorSrc
+        ) {
+          showDiagnosticFor(failedSrc, "swap", msg.line, msg.message);
+          desiredPending = false;
+          renderRunState();
+        }
+        break;
+      }
+      if (msg.kind === "reset") {
+        // A failed fresh-instance probe leaves the old instance, and therefore
+        // the same source text, running. Surface the error without claiming the
+        // preview contains an older edit.
+        showDiagnosticFor(runningSrc, "reset", msg.line, msg.message);
+        renderRunState();
+        break;
+      }
       if (msg.kind === "fatal") {
-        runtimeFailedSrc = lastGoodSrc;
+        const ownsRunningSource =
+          msg.generation != null && msg.generation === runningGeneration;
+        const failedSrc = ownsRunningSource ? runningSrc : null;
+        runtimeFailedSrc = failedSrc;
         recoverWorker(`✗ badge OS crashed: ${msg.message} — recovering`, {
-          failedSrc: lastGoodSrc,
-          sourceFailed: true,
+          failedSrc,
+          sourceFailed: ownsRunningSource,
         });
         break;
       }
-      const line = msg.line ?? 1;
-      showRuntimeError(editor, line, msg.message);
-      setStale(true);
       if (msg.kind === "crash") {
-        runtimeFailedSrc = lastGoodSrc;
+        // Stop/handler events from the previous app can finish after a newer
+        // source is accepted. Its generation keeps that late exception from
+        // invalidating or annotating the program now on screen.
+        if (msg.generation != null && msg.generation !== runningGeneration) break;
+        const ownsRunningSource =
+          msg.generation != null && msg.generation === runningGeneration;
+        const failedSrc = runningSrc;
+        runtimeFailedSrc = ownsRunningSource ? failedSrc : null;
+        if (ownsRunningSource) {
+          showDiagnosticFor(failedSrc, "crash", msg.line, msg.message);
+        }
         recoverWorker(`✗ ${msg.message} — rebooting with stable code`, {
-          failedSrc: lastGoodSrc,
-          sourceFailed: true,
+          failedSrc: ownsRunningSource ? failedSrc : null,
+          sourceFailed: ownsRunningSource,
         });
       }
       break;
@@ -469,10 +628,13 @@ function onWorkerMessage(msg) {
       pongPending = false;
       break;
     case "reset":
-      if (!msg.ok) {
-        setStale(true);
+      if (msg.ok) {
+        runningGeneration = msg.generation ?? null;
+        if (diagnosticKind === "reset") clearDiagnostic();
+      } else {
         logConsole("✗ could not reset the running app", "err");
       }
+      renderRunState();
       break;
     case "fatal":
       failWorkerBoot(msg.message);
@@ -498,9 +660,8 @@ function startWatchdog() {
         // the accepted source when there is no in-flight candidate to blame.
         const failedCandidate = swapSrcById.values().next().value;
         const acceptedSourceFailed = failedCandidate === undefined;
-        const failedSrc = acceptedSourceFailed ? lastGoodSrc : failedCandidate;
+        const failedSrc = acceptedSourceFailed ? runningSrc : failedCandidate;
         runtimeFailedSrc = failedSrc;
-        setStale(true);
         recoverWorker("⟳ badge stopped responding (infinite loop?) — rebooting", {
           failedSrc,
           sourceFailed: acceptedSourceFailed,
@@ -527,14 +688,57 @@ function scheduleCapture(src) {
   captureTimer = setTimeout(() => send({ type: "capture", id: tag }), 3000);
 }
 
-function setStale(stale) {
-  isStale = stale;
-  $("#stale-dot").hidden = !stale;
+function renderRunState() {
   const dot = $("#run-dot");
-  dot.classList.toggle("stale", stale);
-  dot.title = stale
-    ? "the badge is running the last working code, not this edit"
-    : "the badge is running this code";
+  const bar = $("#run-status");
+  const text = $("#run-status-text");
+  if (!dot || !bar || !text) return;
+
+  const hasEditorSource = editorSrc !== null;
+  const current = Boolean(
+    !previewUnavailable &&
+    !desiredPending &&
+    workerReady &&
+    editorSrc?.trim() &&
+    runningSrc === editorSrc
+  );
+  const pending = Boolean(
+    !previewUnavailable &&
+    worker &&
+    (!hasEditorSource || (!current && editorSrc?.trim() && (desiredPending || !workerReady)))
+  );
+  const persistent = !current && !pending;
+
+  isStale = !current;
+  dot.classList.toggle("pending", pending);
+  dot.classList.toggle("stale", persistent);
+
+  if (current) {
+    dot.title = "Preview is running this program";
+    bar.hidden = true;
+  } else if (pending) {
+    dot.title = "Updating preview…";
+    // A 200 ms typing debounce should not move the whole editor up and down.
+    // Persistent failures get the explanatory bar; ordinary pending work only
+    // changes the compact toolbar dot.
+    bar.hidden = true;
+  } else {
+    const message = previewUnavailable
+      ? runningSrc !== null
+        ? "Preview still shows the previous program"
+        : "Preview unavailable for compiled apps"
+      : !worker
+        ? "Preview stopped — press reset to retry"
+        : runningSrc !== null
+          ? "Not running this edit — showing the last working version"
+          : "This program isn’t running yet";
+    dot.title = message;
+    dot.setAttribute("aria-label", message);
+    text.textContent = message;
+    bar.hidden = false;
+  }
+
+  if (current || pending) dot.setAttribute("aria-label", dot.title);
 }
 
 // ---------------------------------------------------------------------------
@@ -562,16 +766,20 @@ function bindTransport() {
     paused = !paused;
     pauseBtn.textContent = paused ? "▶" : "❚❚";
     pauseBtn.title = paused ? "resume badge time" : "pause badge time";
+    pauseBtn.setAttribute("aria-label", paused ? "Resume preview" : "Pause preview");
     send({ type: "clock", paused });
     $("#btn-step").disabled = !paused;
   });
   $("#btn-step").addEventListener("click", () => send({ type: "step", ms: 50 }));
   $("#btn-reset").addEventListener("click", () => {
-    if (worker) send({ type: "reset" });
-    else {
+    if (worker && runningSrc !== null) {
+      send({ type: "reset" });
+    } else {
       consecutiveRecoveries = 0;
       lastRecoverySrc = null;
-      spawnWorker(desiredSrc?.trim() ? desiredSrc : lastGoodSrc);
+      const retry = desiredSrc?.trim() ? desiredSrc : lastGoodSrc;
+      desiredPending = Boolean(retry);
+      spawnWorker(retry);
     }
   });
   const paceToggle = $("#pace");
@@ -601,15 +809,18 @@ function bindTransport() {
     const min = parseFloat(speed.min);
     const max = parseFloat(speed.max);
     const pct = ((parseFloat(speed.value) - min) / (max - min)) * 100;
+    const multiple = Math.pow(10, parseFloat(speed.value));
+    const label = `${multiple.toFixed(multiple < 1 ? 2 : 1)}×`;
     speed.style.background =
       `linear-gradient(to right, var(--accent) 0 ${pct}%, #2a2a2a ${pct}% 100%)`;
+    speed.setAttribute("aria-valuetext", `${label} badge time`);
+    $("#speed-label").textContent = label;
   };
   paintSpeed();
   speed.addEventListener("input", () => {
     paintSpeed();
     const s = Math.pow(10, parseFloat(speed.value));
     currentSpeed = s;
-    $("#speed-label").textContent = `${s.toFixed(s < 1 ? 2 : 1)}×`;
     send({ type: "clock", speed: s });
   });
 }
@@ -669,14 +880,16 @@ async function main() {
   editor = createEditor({
     parent: editorHost,
     doc: "",
-    onChange: (src) => {
-      library?.onCodeChanged(src);
+    onChange: (src, options = {}) => {
+      // A run:false document is an explanatory compiled-app placeholder, not
+      // editable source. Keep any same-name source draft storage-neutral.
+      if (options.run !== false) library?.onCodeChanged(src);
+      device.setSourceAvailable(options.run !== false);
+      noteEditorSource(src, options);
     },
     onRun: (src) => {
       if (!src.trim()) {
-        desiredSrc = src;
-        clearTimeout(captureTimer);
-        setStale(true);
+        noteEditorSource(src);
         return;
       }
       requestSwap(src);
@@ -708,7 +921,7 @@ async function main() {
     // Compiled (.mpy) on-badge apps open view-only; library toggles this per ref.
     setEditable: (editable) => setEditable(editor, editable),
     badge,
-    setCode: (src) => replaceDoc(editor, src),
+    setCode: (src, options) => replaceDoc(editor, src, options),
     getCode: () => editor.state.doc.toString(),
     onTitle: (name) => {
       document.title = `${name} · Tildagon live badge editor`;
@@ -756,10 +969,11 @@ async function main() {
     float,
     device,
     previews,
-    setCode: (src) => replaceDoc(editor, src),
+    setCode: (src, options) => replaceDoc(editor, src, options),
     getCode: () => editor.state.doc.toString(),
     isReady: () => workerReady,
     lastGood: () => lastGoodSrc,
+    running: () => runningSrc,
     setDrawer,
   };
 }

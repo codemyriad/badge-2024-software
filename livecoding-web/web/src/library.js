@@ -2,16 +2,15 @@
 // name/save toolbar, hash routing, and the never-lose-work draft flow.
 //
 // What's on screen is always one of:
-//   demo     read-only source shipped with the site (#tixy). Editing forks:
-//            "save" makes a snippet; the demo itself never changes.
+//   demo     source shipped with the site (#tixy). Typing transparently forks
+//            it into a local snippet; the shipped demo itself never changes.
 //   snippet  yours, in localStorage (#s/<id>). Save overwrites, fork copies.
 //   new      a fresh template (#new). Saving creates the snippet.
 //   shared   code carried entirely in the URL (#gz/<deflate+base64url>).
 //
-// Every edit is autosaved immediately as a draft keyed by what's being edited,
-// so closing the tab mid-edit loses nothing: coming back to that demo or
-// snippet restores the draft (with a "restored unsaved edits" note and a
-// revert button).
+// Edits to an owned program are autosaved immediately as a draft keyed by that
+// program, so closing the tab mid-edit loses nothing. A sample's first edit is
+// promoted straight into an owned snippet rather than leaving a sample draft.
 //
 // The drawer lists every demo and every snippet as a card: captured-frame
 // thumbnail (previews.js), name, "size · date" meta, and flash / duplicate /
@@ -161,9 +160,10 @@ export async function initLibrary({
   // name. switchTo()/resolveBaseline() read from here rather than re-hitting the
   // device — a badge read is an explicit, progress-tracked action, never silent.
   const badgeCache = new Map(); // name -> { source, mpy, meta }
+  let badgeSavePending = false;
 
-  // The current buffer's provenance — drives the toolbar chip, banner and action
-  // buttons. Derived from ref.kind (+ a snippet's basedOn lineage).
+  // The current buffer's provenance drives the toolbar chip and action buttons.
+  // It is derived from ref.kind (+ a snippet's basedOn lineage).
   function provenanceOf(ref) {
     if (!ref) return "local";
     if (ref.kind === "demo") return "sample";
@@ -196,15 +196,15 @@ export async function initLibrary({
   const nameInput = $("#snip-name");
   const saveBtn = $("#btn-save");
   const revertBtn = $("#btn-revert");
-  const editCopyBtn = $("#btn-edit-copy"); // "✎ edit a copy" / "✎ save a copy locally"
   const saveLocalBtn = $("#btn-save-local"); // badge: fork into My programs
   const saveBadgeBtn = $("#btn-save-badge"); // badge: write back over USB
   const provChip = $("#prov-chip");
-  const banner = $("#editor-banner");
   const sizeBadge = $("#size-badge");
   const msgEl = $("#toolbar-msg");
+  const menuDownload = $("#menu-download");
   const menuFork = $("#menu-fork");
   const menuDelete = $("#menu-delete");
+  const menuProgramDivider = $("#menu-program-divider");
 
   const esc = (s) =>
     String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -242,10 +242,9 @@ export async function initLibrary({
     nameInput.classList.toggle("as-label", nameIsLabel);
 
     renderProvChip(prov, ref);
-    renderBanner(prov);
 
-    // Only states with a local baseline can revert (samples/mpy have nothing to
-    // revert to; the fork/save path is their edit surface).
+    // Revert belongs to owned programs and source-backed badge apps. Samples
+    // fork on first edit; new/shared buffers save as programs; mpy cannot edit.
     const canRevert = prov === "local" || prov === "fork" || prov === "badge";
     $("#dirty-dot").hidden = !(unsaved && canRevert);
     revertBtn.hidden = !(unsaved && canRevert);
@@ -258,16 +257,19 @@ export async function initLibrary({
       : "keep this as a program (Ctrl+S)";
     saveBtn.disabled = isSnippet && !unsaved;
 
-    // sample + badge-ro: the primary action is "make it yours" (lime).
-    editCopyBtn.hidden = !(prov === "sample" || prov === "badge-ro");
-    editCopyBtn.textContent = prov === "badge-ro" ? "✎ save a copy locally" : "✎ edit a copy";
-
     // badge: fork-locally (neutral) beside save-to-badge (amber primary).
     saveLocalBtn.hidden = prov !== "badge";
     saveBadgeBtn.hidden = prov !== "badge";
+    saveBadgeBtn.disabled = badgeSavePending;
 
+    // A compiled app's placeholder is useful context, not source that can be
+    // downloaded or duplicated into a working program.
+    menuDownload.hidden = prov === "badge-ro";
+    menuFork.hidden = prov === "badge-ro";
+    menuProgramDivider.hidden = prov === "badge-ro";
     menuDelete.hidden = !isSnippet;
-    updateSize(getCode());
+    sizeBadge.hidden = prov === "badge-ro";
+    if (!sizeBadge.hidden) updateSize(getCode());
   }
 
   function renderProvChip(prov, ref) {
@@ -285,47 +287,19 @@ export async function initLibrary({
         `<span class="prov-dot"></span>your copy · saved locally` +
         (o ? `<span class="prov-origin">forked from ${esc(o)}</span>` : "");
       title = "your own copy — the original stays untouched";
-    } else if (prov === "sample") {
-      cls = "sample";
-      html = `🔒 original sample · read-only`;
-      title = "the bundled sample stays as shipped; your edits fork a copy";
     } else if (prov === "badge") {
       cls = "badge";
       html = `<span class="prov-dot"></span>on the badge · /apps/${esc(ref.name)}`;
       title = "an app installed on your badge, edited over USB";
     } else if (prov === "badge-ro") {
       cls = "badge-ro";
-      html = `🔒 on the badge · compiled (.mpy)`;
+      html = `on the badge · compiled (.mpy)`;
       title = "compiled app — its source isn't on the device";
     }
     provChip.hidden = !cls;
     provChip.className = cls;
     provChip.innerHTML = html;
     provChip.title = title;
-  }
-
-  function renderBanner(prov) {
-    let cls = "";
-    let html = "";
-    if (prov === "sample") {
-      cls = "amber";
-      html =
-        "🔒 You're viewing the original sample. Your edits are saved as your own " +
-        "copy — the sample stays untouched.";
-    } else if (prov === "badge-ro") {
-      cls = "amber";
-      html =
-        "🔒 Compiled app — its source isn't on the device, so it opens read-only. " +
-        "Save a copy locally to tinker with it.";
-    } else if (prov === "badge") {
-      cls = "blue";
-      html =
-        "↥ Editing the copy on your badge. <b>Save to badge</b> writes it back over " +
-        "USB and reboots; <b>save a copy locally</b> forks it into your programs.";
-    }
-    banner.hidden = !cls;
-    banner.className = cls;
-    banner.innerHTML = html;
   }
 
   function getSnippetName() {
@@ -574,6 +548,22 @@ export async function initLibrary({
 
   // --- switching --------------------------------------------------------------
   let switchSeq = 0;
+  let suppressHash = null;
+
+  function normalizeRef(ref) {
+    if (ref.kind !== "badge") return ref;
+    const cached = badgeCache.get(ref.name);
+    return cached ? { ...ref, mpy: Boolean(cached.mpy) } : ref;
+  }
+
+  function restoreCurrentHash() {
+    if (!state.ref) return;
+    const hash = refHash(state.ref);
+    if (location.hash === hash) return;
+    // Repair an invalid/failed route in place. Assigning location.hash here
+    // would add the bad hash to Back history again and create a navigation loop.
+    history.replaceState(history.state, "", hash);
+  }
 
   async function resolveBaseline(ref) {
     switch (ref.kind) {
@@ -608,13 +598,22 @@ export async function initLibrary({
     const token = ++switchSeq;
     let baseline;
     try {
+      // Hash routes carry only the badge app's name. Recover whether it was a
+      // compiled-only app from the source cache populated when it was opened.
+      ref = normalizeRef(ref);
       baseline = await resolveBaseline(ref);
     } catch (err) {
+      if (token !== switchSeq) return false; // a newer switch overtook this one
       console.warn(err);
       toast(
         ref.kind === "shared" ? "could not decode that share link" : `${err.message}`
       );
-      if (state.ref) return false; // stay where we are
+      if (state.ref) {
+        // A failed hash navigation must not leave the URL claiming a document
+        // that the editor could not load.
+        restoreCurrentHash();
+        return false;
+      }
       ref = { kind: "demo", id: manifest[0].id };
       baseline = await resolveBaseline(ref);
     }
@@ -623,7 +622,10 @@ export async function initLibrary({
     state.ref = ref;
     state.baseline = baseline;
 
-    const draft = store.getDraft(refKey(ref));
+    // Compiled apps have no editable source. Ignore a same-name draft while
+    // showing their placeholder, but preserve it in case source returns later.
+    const compiled = provenanceOf(ref) === "badge-ro";
+    const draft = compiled ? null : store.getDraft(refKey(ref));
     const restored = draft !== null && draft !== baseline;
     state.dirty = restored;
     if (draft !== null && !restored) store.clearDraft(refKey(ref));
@@ -641,14 +643,18 @@ export async function initLibrary({
     }
 
     // Compiled on-badge apps open view-only; everything else is editable.
-    setEditable(provenanceOf(ref) !== "badge-ro");
+    setEditable(!compiled);
 
     if (location.hash !== refHash(ref)) {
       suppressHash = refHash(ref);
       location.hash = refHash(ref);
     }
 
-    setCode(restored ? draft : baseline);
+    setCode(restored ? draft : baseline, {
+      // A compiled app has no executable source here: its buffer is only an
+      // explanatory placeholder and must not be sent to the emulator.
+      run: !compiled,
+    });
     markActiveCard();
     updateToolbar();
     onTitle(currentName());
@@ -659,8 +665,15 @@ export async function initLibrary({
   // --- saving -------------------------------------------------------------------
   function save() {
     if (!state.ref) return;
-    const code = getCode();
     const { ref } = state;
+    if (ref.kind === "badge") {
+      if (ref.mpy) {
+        toast("compiled app — source unavailable");
+        return;
+      }
+      return saveToBadge();
+    }
+    const code = getCode();
     if (ref.kind === "snippet") {
       const snip = store.saveSnippet({ id: ref.id, name: currentName(), code });
       state.baseline = code;
@@ -697,8 +710,8 @@ export async function initLibrary({
     toast(`saved as “${snip.name}” — it's yours now`);
   }
 
-  // What a fork of the current buffer is "based on" (for lineage + reuse) and
-  // the human name it forks under.
+  // What a fork of the current buffer is based on (for lineage), and the human
+  // name it forks under.
   function forkTargets() {
     const ref = state.ref;
     if (ref.kind === "demo") {
@@ -713,26 +726,22 @@ export async function initLibrary({
     return { originId: null, baseName: currentName() };
   }
 
-  // Fork the current buffer into a local program. For a buffer with a known
-  // origin (a sample or a badge app) this reuses the single "{origin} (my copy)"
-  // entry rather than stacking copies; for anything else it makes a fresh copy.
+  // Fork the current buffer into a new local program. Never reuse an older fork:
+  // silently overwriting it would lose work merely because the origins match.
   function forkBuffer(code, { announce = true } = {}) {
     const fromKey = refKey(state.ref);
     const { originId, baseName } = forkTargets();
     const desiredName = originId
       ? `${baseName} (my copy)`
-      : store.uniqueName(`${baseName} copy`);
-    let snip = originId
-      ? store.listSnippets().find((s) => s.basedOn === originId && s.name === desiredName)
-      : null;
-    if (snip) {
-      snip = store.saveSnippet({ id: snip.id, name: snip.name, code });
-    } else {
-      snip = store.saveSnippet({ name: desiredName, code, basedOn: originId });
-    }
+      : `${baseName} copy`;
+    const snip = store.saveSnippet({
+      name: store.uniqueName(desiredName),
+      code,
+      basedOn: originId,
+    });
     previews.copyPreview(fromKey, `snip:${snip.id}`);
     store.clearDraft(fromKey); // the origin keeps no draft; edits live in the fork now
-    setEditable(true); // a compiled-app buffer forks into an editable snippet
+    setEditable(true); // every local copy is editable
     state.ref = { kind: "snippet", id: snip.id };
     state.baseline = code;
     state.dirty = false;
@@ -865,11 +874,11 @@ export async function initLibrary({
     tag.textContent = "on badge";
     nameEl.appendChild(tag);
     if (mpy) {
-      const lock = document.createElement("span");
-      lock.className = "card-lock";
-      lock.textContent = "🔒";
-      lock.title = "compiled (.mpy) — read-only";
-      nameEl.appendChild(lock);
+      const format = document.createElement("span");
+      format.className = "card-format";
+      format.textContent = "mpy";
+      format.title = "compiled app — source unavailable";
+      nameEl.appendChild(format);
     }
     const metaEl = document.createElement("div");
     metaEl.className = "card-meta";
@@ -879,7 +888,12 @@ export async function initLibrary({
     card.append(thumb, text);
     card.tabIndex = 0;
     card.setAttribute("role", "button");
-    card.setAttribute("aria-label", `open ${a.name} from the badge`);
+    card.setAttribute(
+      "aria-label",
+      mpy
+        ? `open ${a.name} from the badge; compiled source unavailable`
+        : `open ${a.name} from the badge`
+    );
     const pick = () => pickBadgeApp(a);
     card.addEventListener("click", pick);
     card.addEventListener("keydown", (ev) => {
@@ -894,12 +908,12 @@ export async function initLibrary({
   async function pickBadgeApp(a) {
     const mpy = !a.py && a.mpy;
     if (mpy) {
-      // Compiled: there's no source to fetch. Open a read-only placeholder that
-      // explains why and points at "save a copy locally".
+      // Compiled: there is no source to fetch, so show a short explanation in
+      // a view-only buffer instead of pretending the placeholder can run.
       const placeholder =
         `# ${a.name} — compiled app (app.mpy)\n#\n` +
         `# Its Python source isn't stored on the badge, so it can't be shown or\n` +
-        `# edited here. Use "save a copy locally" to start your own version.\n`;
+        `# edited here.\n`;
       openBadgeApp({ name: a.name, source: placeholder, mpy: true, meta: a.meta });
       onPicked?.();
       return;
@@ -922,20 +936,34 @@ export async function initLibrary({
 
   async function saveToBadge() {
     if (state.ref.kind !== "badge" || !badge) return;
+    if (state.ref.mpy) {
+      toast("compiled app — source unavailable");
+      return;
+    }
+    if (badgeSavePending) return;
     const name = state.ref.name;
     const code = getCode();
+    badgeSavePending = true;
+    updateToolbar();
     try {
       await badge.saveToBadge(name, code);
     } catch {
       return; // cancelled, or the dialog is showing the error
+    } finally {
+      badgeSavePending = false;
+      updateToolbar();
     }
     // The badge now holds this source: it's the new baseline (dirty clears).
     const c = badgeCache.get(name) || {};
-    badgeCache.set(name, { ...c, source: code });
-    state.baseline = code;
-    state.dirty = false;
-    store.clearDraft(refKey(state.ref));
-    updateToolbar();
+    badgeCache.set(name, { ...c, source: code, mpy: false });
+    // Browser navigation can still replace the document while a modal serial
+    // operation is finishing. Never apply this app's baseline to another ref.
+    if (state.ref.kind === "badge" && state.ref.name === name && !state.ref.mpy) {
+      state.baseline = code;
+      state.dirty = getCode() !== code;
+      if (!state.dirty) store.clearDraft(refKey(state.ref));
+      updateToolbar();
+    }
     toast(`saved to the badge — /apps/${name}/app.py`);
   }
 
@@ -975,7 +1003,7 @@ export async function initLibrary({
     setTimeout(() => URL.revokeObjectURL(a.href), 0);
   }
 
-  $("#menu-download").addEventListener("click", () => {
+  menuDownload.addEventListener("click", () => {
     closeMenu();
     download(`${slug(currentName())}.py`, getCode());
   });
@@ -1017,9 +1045,7 @@ export async function initLibrary({
   // --- wiring ------------------------------------------------------------------
   saveBtn.addEventListener("click", save);
   revertBtn.addEventListener("click", revert);
-  // "✎ edit a copy" (sample) / "✎ save a copy locally" (compiled) / "save a copy
-  // locally" (badge) all fork the current buffer into a local program.
-  editCopyBtn.addEventListener("click", fork);
+  // Source-backed badge apps can be forked locally without changing the badge.
   saveLocalBtn.addEventListener("click", fork);
   saveBadgeBtn.addEventListener("click", saveToBadge);
 
@@ -1039,15 +1065,19 @@ export async function initLibrary({
     }
   });
 
-  let suppressHash = null;
   window.addEventListener("hashchange", () => {
     if (location.hash === suppressHash) {
       suppressHash = null;
       return;
     }
     const ref = parseHash(location.hash, manifest);
-    if (ref && refKey(ref) !== refKey(state.ref ?? { kind: "new" })) switchTo(ref);
-    else if (ref && ref.kind === "shared") switchTo(ref); // new payload, same kind
+    if (!ref) {
+      restoreCurrentHash();
+    } else if (refKey(ref) !== refKey(state.ref ?? { kind: "new" })) {
+      switchTo(ref);
+    } else if (ref.kind === "shared") {
+      switchTo(ref); // new payload, same kind
+    }
   });
 
   if (!store.storageIsPersistent()) {
@@ -1071,7 +1101,7 @@ export async function initLibrary({
       // you're editing your own copy, not the bundled original.
       if (provenanceOf(state.ref) === "sample" && src !== state.baseline) {
         forkBuffer(src, { announce: false });
-        toast("made your own copy — your edits are saved here now");
+        toast("saved as your own program");
         return;
       }
       const dirty = src !== state.baseline;
