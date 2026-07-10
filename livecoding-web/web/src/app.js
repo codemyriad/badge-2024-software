@@ -42,7 +42,6 @@ const BUTTONS = [
 // ---------------------------------------------------------------------------
 let worker = null;
 let workerReady = false;
-let lastPong = 0;
 let lastGoodSrc = null; // last source the badge accepted
 let buttonBits = 0;
 let paused = false;
@@ -51,13 +50,11 @@ let editor = null;
 let bootedOnce = false;
 let swapSeq = 0;
 const swapSrcById = new Map(); // in-flight swap id -> source we sent
-const reviveIds = new Set(); // swaps we initiated to revive after a crash
-let lastAutoRevive = 0;
 let currentSpeed = 1;
 // Badge pace: throttle the emulator to the estimated speed of real hardware,
 // so the fps readout predicts hardware fps. On by default — judging "will
-// this be smooth on a badge" is what the emulator is for; the 🐢/🐇 toggle
-// (persisted) gives full browser speed back.
+// this be smooth on a badge" is what the emulator is for. The persisted
+// "Emulate slow speed" toggle gives full browser speed back when disabled.
 let badgePace = true;
 try {
   badgePace = localStorage.getItem("tlp.pace.v1") !== "off";
@@ -69,6 +66,19 @@ let lastPingAt = 0;
 let isStale = false;
 let captureTimer = null;
 let pregenStarted = false;
+let bootTimer = null;
+let stabilityTimer = null;
+let runtimeFailedSrc = null;
+let desiredSrc = null;
+let retryDesiredOnRecovery = false;
+let recoveryRejectedSrc = null;
+let lastRecoverySrc = null;
+let lastRecoveryAt = 0;
+let consecutiveRecoveries = 0;
+const stableSources = []; // at most two sources that ran without an early crash
+
+const BOOT_TIMEOUT_MS = 90000;
+const STABILITY_MS = 3000;
 
 // ---------------------------------------------------------------------------
 // Badge chrome
@@ -192,11 +202,42 @@ function send(msg) {
   worker?.postMessage(msg);
 }
 
-function requestSwap(src, { revive = false } = {}) {
+function requestSwap(src, { trackDesired = true } = {}) {
+  if (trackDesired) {
+    if (desiredSrc !== src) {
+      consecutiveRecoveries = 0;
+      lastRecoverySrc = null;
+    }
+    desiredSrc = src;
+  }
+  if (src !== lastGoodSrc) setStale(true);
+  if (!worker) {
+    spawnWorker(src);
+    return;
+  }
   const id = ++swapSeq;
   swapSrcById.set(id, src);
-  if (revive) reviveIds.add(id);
   send({ type: "swap", src, id });
+}
+
+function noteAcceptedSource(src) {
+  lastGoodSrc = src;
+  clearTimeout(stabilityTimer);
+  stabilityTimer = setTimeout(() => {
+    if (!workerReady || lastGoodSrc !== src) return;
+    const old = stableSources.indexOf(src);
+    if (old >= 0) stableSources.splice(old, 1);
+    stableSources.push(src);
+    while (stableSources.length > 2) stableSources.shift();
+  }, STABILITY_MS);
+}
+
+function fallbackAfterSourceFailure(src) {
+  clearTimeout(stabilityTimer);
+  for (let i = stableSources.length - 1; i >= 0; i--) {
+    if (stableSources[i] === src) stableSources.splice(i, 1);
+  }
+  return stableSources.at(-1) || null;
 }
 
 function bootStatus(text, isError = false) {
@@ -209,12 +250,15 @@ function bootStatus(text, isError = false) {
 function spawnWorker(src) {
   workerReady = false;
   pongPending = false;
+  clearTimeout(bootTimer);
+  clearTimeout(stabilityTimer);
   if (worker) {
     worker.onmessage = null; // a dead worker's queued messages must not land
+    worker.onerror = null;
+    worker.onmessageerror = null;
     worker.terminate();
   }
   swapSrcById.clear();
-  reviveIds.clear();
   clearTimeout(captureTimer); // don't snapshot a badge that is mid-reboot
 
   // transferControlToOffscreen is once-per-element: rebuild the canvas node.
@@ -226,13 +270,21 @@ function spawnWorker(src) {
   worker = new Worker(new URL(`./sim-worker.js?b=${BUILD}`, import.meta.url), {
     type: "module",
   });
+  const spawned = worker;
   worker.onmessage = (ev) => onWorkerMessage(ev.data);
+  worker.onerror = (ev) => {
+    ev.preventDefault();
+    if (worker === spawned) failWorkerBoot(ev.message || "worker failed to load");
+  };
+  worker.onmessageerror = () => {
+    if (worker === spawned) failWorkerBoot("worker sent an unreadable message");
+  };
 
   const offscreen = canvas.transferControlToOffscreen();
   worker.postMessage({ type: "init", canvas: offscreen }, [offscreen]);
   bootStatus(bootedOnce ? "rebooting badge…" : "booting badge…");
 
-  if (src) requestSwap(src);
+  if (src) requestSwap(src, { trackDesired: false });
   if (paused) send({ type: "clock", paused: true });
   if (currentSpeed !== 1) send({ type: "clock", speed: currentSpeed });
   send({ type: "pace", on: badgePace });
@@ -241,6 +293,55 @@ function spawnWorker(src) {
   if (document.visibilityState !== "visible") {
     send({ type: "visibility", hidden: true });
   }
+
+  bootTimer = setTimeout(() => {
+    if (worker === spawned && !workerReady) {
+      failWorkerBoot("timed out while booting the badge simulator");
+    }
+  }, BOOT_TIMEOUT_MS);
+}
+
+function failWorkerBoot(message) {
+  clearTimeout(bootTimer);
+  workerReady = false;
+  pongPending = false;
+  if (worker) {
+    worker.onmessage = null;
+    worker.onerror = null;
+    worker.onmessageerror = null;
+    worker.terminate();
+    worker = null;
+  }
+  bootStatus("badge failed to boot — see console panel", true);
+  logConsole(message, "err");
+}
+
+function recoverWorker(message, { failedSrc = null, sourceFailed = false } = {}) {
+  const fallback = sourceFailed ? fallbackAfterSourceFailure(failedSrc) : lastGoodSrc;
+  const source = fallback || (sourceFailed
+    ? failedSrc
+    : desiredSrc?.trim() && desiredSrc !== failedSrc ? desiredSrc : null);
+
+  const now = Date.now();
+  if (source === lastRecoverySrc && now - lastRecoveryAt < 60000) {
+    consecutiveRecoveries++;
+  } else {
+    lastRecoverySrc = source;
+    consecutiveRecoveries = 1;
+  }
+  lastRecoveryAt = now;
+
+  logConsole(message, "err");
+  if (consecutiveRecoveries > 3) {
+    retryDesiredOnRecovery = false;
+    failWorkerBoot("badge repeatedly crashed while recovering; edit the code or press reset to retry");
+    setStale(true);
+    return;
+  }
+
+  retryDesiredOnRecovery = true;
+  recoveryRejectedSrc = failedSrc;
+  spawnWorker(source);
 }
 
 function onWorkerMessage(msg) {
@@ -251,7 +352,7 @@ function onWorkerMessage(msg) {
     case "ready":
       workerReady = true;
       bootedOnce = true;
-      lastPong = performance.now();
+      clearTimeout(bootTimer);
       bootStatus("");
       // Once the visible badge is comfortably up, fill in gallery thumbnails
       // that have never been captured (throwaway background worker).
@@ -265,15 +366,20 @@ function onWorkerMessage(msg) {
       break;
     case "swapped": {
       const sent = swapSrcById.get(msg.id);
-      const wasRevive = reviveIds.delete(msg.id);
       swapSrcById.delete(msg.id);
       if (msg.ok && sent !== undefined) {
-        lastGoodSrc = sent;
-        // A revive re-runs code that just crashed: keep the pinned error so
-        // the user can still see why. Editor swaps clear it if the badge now
-        // runs exactly what's on screen.
-        if (!wasRevive && sent === editor.state.doc.toString()) {
-          clearRuntimeError(editor);
+        noteAcceptedSource(sent);
+        if (sent === desiredSrc && sent !== lastRecoverySrc) {
+          consecutiveRecoveries = 0;
+          lastRecoverySrc = null;
+        }
+        if (sent === editor.state.doc.toString()) {
+          // Keep a delayed-crash diagnostic pinned when recovery retries the
+          // same source. A genuinely new accepted edit clears it.
+          if (runtimeFailedSrc !== sent) {
+            runtimeFailedSrc = null;
+            clearRuntimeError(editor);
+          }
           setStale(false);
           // Thumbnail: snapshot the screen once the app has ~3 s of life in
           // it. The key/hash ride along and come back with the frame, so a
@@ -281,8 +387,18 @@ function onWorkerMessage(msg) {
           // wrong card (the worker answers in message order; by receipt time
           // a mismatched tag or a stale badge means "drop it").
           scheduleCapture(sent);
-        } else if (!wasRevive) {
+        } else {
           setStale(true);
+        }
+        if (retryDesiredOnRecovery) {
+          retryDesiredOnRecovery = false;
+          const retry = desiredSrc;
+          const rejected = recoveryRejectedSrc;
+          recoveryRejectedSrc = null;
+          const alreadyQueued = [...swapSrcById.values()].includes(retry);
+          if (retry?.trim() && retry !== sent && retry !== rejected && !alreadyQueued) {
+            requestSwap(retry, { trackDesired: false });
+          }
         }
       } else if (!msg.ok) {
         setStale(true);
@@ -291,33 +407,46 @@ function onWorkerMessage(msg) {
     }
     case "captured": {
       if (!msg.bitmap) break;
-      const url = previews.encodeBitmap(msg.bitmap);
-      previews.setNow(url); // the dock tile mirrors whatever is running
       const tag = msg.id;
-      if (tag?.key && !isStale && library && tag.key === library.currentKey()) {
-        if (library.wantsCapture(tag)) {
-          previews.record(tag.key, tag.hash, url);
-        } else {
-          // A demo back at its shipped source: the bundled preview is the
-          // truth again, so retire any cached draft-era capture.
-          previews.dropPreview(tag.key);
-        }
+      const currentHash = previews.hashSrc(editor.state.doc.toString());
+      const isCurrent =
+        tag?.key &&
+        library &&
+        !isStale &&
+        tag.key === library.currentKey() &&
+        tag.hash === currentHash;
+      if (!isCurrent) {
+        msg.bitmap.close();
+        break;
+      }
+      const url = previews.encodeBitmap(msg.bitmap);
+      if (library.wantsCapture(tag)) {
+        previews.record(tag.key, tag.hash, url);
+      } else {
+        // A demo back at its shipped source: the bundled preview is the truth
+        // again, so retire any cached draft-era capture.
+        previews.dropPreview(tag.key);
       }
       break;
     }
     case "apperror": {
+      if (msg.kind === "fatal") {
+        runtimeFailedSrc = lastGoodSrc;
+        recoverWorker(`✗ badge OS crashed: ${msg.message} — recovering`, {
+          failedSrc: lastGoodSrc,
+          sourceFailed: true,
+        });
+        break;
+      }
       const line = msg.line ?? 1;
       showRuntimeError(editor, line, msg.message);
       setStale(true);
       if (msg.kind === "crash") {
-        logConsole(`✗ ${msg.message}`, "err");
-        // A delayed crash stopped the running app: revive the last good code
-        // so the badge never stays frozen. Rate-limited in case the "good"
-        // code itself has a delayed bug.
-        if (lastGoodSrc && Date.now() - lastAutoRevive > 3000) {
-          lastAutoRevive = Date.now();
-          requestSwap(lastGoodSrc, { revive: true });
-        }
+        runtimeFailedSrc = lastGoodSrc;
+        recoverWorker(`✗ ${msg.message} — rebooting with stable code`, {
+          failedSrc: lastGoodSrc,
+          sourceFailed: true,
+        });
       }
       break;
     }
@@ -337,12 +466,16 @@ function onWorkerMessage(msg) {
       logConsole(msg.text, msg.stream);
       break;
     case "pong":
-      lastPong = performance.now();
       pongPending = false;
       break;
+    case "reset":
+      if (!msg.ok) {
+        setStale(true);
+        logConsole("✗ could not reset the running app", "err");
+      }
+      break;
     case "fatal":
-      bootStatus("badge failed to boot — see console panel", true);
-      logConsole(msg.message, "err");
+      failWorkerBoot(msg.message);
       break;
   }
 }
@@ -353,15 +486,25 @@ function startWatchdog() {
   // this interval to once a minute but the worker still answers instantly.
   setInterval(() => {
     if (!workerReady) return;
+    if (document.visibilityState === "hidden") {
+      pongPending = false;
+      return;
+    }
     if (pongPending) {
       if (performance.now() - lastPingAt > 4000) {
         pongPending = false;
-        logConsole("⟳ badge stopped responding (infinite loop?) — rebooting", "err");
-        // Reboot with the last ACCEPTED code, not the wedged editor text.
-        if (lastGoodSrc && editor.state.doc.toString() !== lastGoodSrc) {
-          setStale(true);
-        }
-        spawnWorker(lastGoodSrc);
+        // A swap runs synchronously in the worker. If one is outstanding, that
+        // candidate wedged while lastGoodSrc was still healthy. Only invalidate
+        // the accepted source when there is no in-flight candidate to blame.
+        const failedCandidate = swapSrcById.values().next().value;
+        const acceptedSourceFailed = failedCandidate === undefined;
+        const failedSrc = acceptedSourceFailed ? lastGoodSrc : failedCandidate;
+        runtimeFailedSrc = failedSrc;
+        setStale(true);
+        recoverWorker("⟳ badge stopped responding (infinite loop?) — rebooting", {
+          failedSrc,
+          sourceFailed: acceptedSourceFailed,
+        });
       }
       return;
     }
@@ -369,6 +512,12 @@ function startWatchdog() {
     lastPingAt = performance.now();
     send({ type: "ping", id: lastPingAt });
   }, 1000);
+
+  document.addEventListener("visibilitychange", () => {
+    // A suspended tab can resume before its queued pong is delivered. Discard
+    // that old deadline and let the next visible interval start a fresh ping.
+    pongPending = false;
+  });
 }
 
 function scheduleCapture(src) {
@@ -418,20 +567,25 @@ function bindTransport() {
   });
   $("#btn-step").addEventListener("click", () => send({ type: "step", ms: 50 }));
   $("#btn-reset").addEventListener("click", () => {
-    send({ type: "reset" });
+    if (worker) send({ type: "reset" });
+    else {
+      consecutiveRecoveries = 0;
+      lastRecoverySrc = null;
+      spawnWorker(desiredSrc?.trim() ? desiredSrc : lastGoodSrc);
+    }
   });
-  const paceBtn = $("#btn-pace");
+  const paceToggle = $("#pace");
   const paintPace = () => {
-    paceBtn.textContent = badgePace ? "🐢" : "🐇";
-    paceBtn.setAttribute("aria-pressed", String(badgePace));
-    paceBtn.classList.toggle("on", badgePace);
-    paceBtn.title = badgePace
-      ? "badge pace: the emulator runs about as fast as a real badge — click for full speed"
-      : "full speed: the emulator runs much faster than a real badge — click to emulate badge speed";
+    paceToggle.checked = badgePace;
+    const title = badgePace
+      ? "Emulating the approximate speed of a real ESP32 badge"
+      : "Running at full browser speed; real badge performance will be slower";
+    $("#pace-wrap").title = title;
+    paceToggle.setAttribute("aria-label", title);
   };
   paintPace();
-  paceBtn.addEventListener("click", () => {
-    badgePace = !badgePace;
+  paceToggle.addEventListener("change", () => {
+    badgePace = paceToggle.checked;
     paintPace();
     send({ type: "pace", on: badgePace });
     try {
@@ -508,12 +662,23 @@ async function main() {
   $("#badge-dialog").addEventListener("close", () => device.refresh());
   bindChrome({ newSnippet: () => library?.switchTo({ kind: "new" }) });
 
+  const editorHost = $("#editor");
+  const editorPane = $("#editor-pane");
+  editorPane.inert = true;
+  editorPane.setAttribute("aria-busy", "true");
   editor = createEditor({
-    parent: $("#editor"),
+    parent: editorHost,
     doc: "",
     onChange: (src) => {
       library?.onCodeChanged(src);
-      if (!src.trim()) return;
+    },
+    onRun: (src) => {
+      if (!src.trim()) {
+        desiredSrc = src;
+        clearTimeout(captureTimer);
+        setStale(true);
+        return;
+      }
       requestSwap(src);
     },
   });
@@ -555,11 +720,13 @@ async function main() {
       // Cards are clickable while the first demo is still loading; until
       // library/flash exist there is nothing to flash yet.
       if (!library || !flash) return;
-      await library.switchTo(ref);
+      if (!(await library.switchTo(ref))) return;
       setDrawer(false);
       flash.open();
     },
   });
+  editorPane.inert = false;
+  editorPane.removeAttribute("aria-busy");
 
   flash = initFlash({
     getCode: () => editor.state.doc.toString(),
@@ -567,7 +734,7 @@ async function main() {
   });
 
   // Long-running scripts keep evolving visually: refresh the running
-  // script's thumbnail (and the dock tile) every so often.
+  // script's gallery thumbnail every so often.
   setInterval(() => {
     if (!workerReady || paused || isStale || !library) return;
     if (document.visibilityState !== "visible") return;
@@ -597,4 +764,8 @@ async function main() {
   };
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  failWorkerBoot(String(err?.stack || err));
+  bootStatus("editor failed to start — see console panel", true);
+});

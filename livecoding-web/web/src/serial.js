@@ -23,7 +23,7 @@
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-export const BADGE_FILTERS = [
+const BADGE_FILTERS = [
   { usbVendorId: 0x16d0, usbProductId: 0x120e }, // Tildagon
   { usbVendorId: 0x303a }, // Espressif — S3 in bootloader mode (diagnosable)
 ];
@@ -37,33 +37,57 @@ export async function requestBadgePort({ anyDevice = false } = {}) {
 }
 
 export class ReplClient {
-  constructor(port, { onDebug = () => {} } = {}) {
+  constructor(port) {
     this.port = port;
-    this.onDebug = onDebug;
     this.buf = new Uint8Array(0);
     this.dead = null; // Error once the read loop ends
     this.promptPending = false; // a raw-REPL ">" is owed to the stream
     this.rawPasteOk = true;
+    this.reader = null;
+    this.writer = null;
+    this.readTask = null;
+    this.openPromise = null;
+    this.closeRequested = false;
+    this.closePromise = null;
+    this.releasePromise = null;
   }
 
   async open() {
-    await this.port.open({ baudRate: 115200 });
-    try {
-      // MicroPython's TinyUSB CDC gates stdout on DTR. Chromium asserts it on
-      // open by default; make it explicit for browsers that don't.
-      await this.port.setSignals({ dataTerminalReady: true });
-    } catch {
-      /* not all transports implement signals (e.g. the QA mock) */
-    }
-    this.writer = this.port.writable.getWriter();
-    this.reader = this.port.readable.getReader();
-    this._readLoop();
+    if (this.closeRequested) throw new Error("the serial client is closed");
+    if (!this.openPromise) this.openPromise = this._open();
+    return this.openPromise;
   }
 
-  async _readLoop() {
+  async _open() {
+    try {
+      await this.port.open({ baudRate: 115200 });
+      if (this.closeRequested) return;
+      try {
+        // MicroPython's TinyUSB CDC gates stdout on DTR. Chromium asserts it on
+        // open by default; make it explicit for browsers that don't.
+        await this.port.setSignals({ dataTerminalReady: true });
+      } catch {
+        /* not all transports implement signals (e.g. the QA mock) */
+      }
+      if (this.closeRequested) return;
+      this.writer = this.port.writable.getWriter();
+      this.reader = this.port.readable.getReader();
+      this.readTask = this._readLoop(this.reader);
+    } catch (err) {
+      // Opening the port is only the first acquisition. If either stream is
+      // absent or already locked, release anything acquired so far and close
+      // the port before surfacing the original error.
+      // If close() arrived while open() was pending, it owns this cleanup and
+      // is waiting below; avoiding a mutual wait also keeps close idempotent.
+      if (!this.closeRequested) await this._releaseResources();
+      throw err;
+    }
+  }
+
+  async _readLoop(reader) {
     try {
       for (;;) {
-        const { value, done } = await this.reader.read();
+        const { value, done } = await reader.read();
         if (done) break;
         if (value?.length) {
           const next = new Uint8Array(this.buf.length + value.length);
@@ -78,14 +102,54 @@ export class ReplClient {
     }
   }
 
-  async close() {
-    try {
-      await this.reader.cancel();
-    } catch {}
-    try {
-      this.reader.releaseLock();
-      this.writer.releaseLock();
-    } catch {}
+  close() {
+    this.closeRequested = true;
+    if (!this.closePromise) {
+      this.closePromise = (async () => {
+        // SerialPort.open() cannot be cancelled. Let it finish acquiring (or
+        // fail), then release the final set of resources exactly once.
+        if (this.openPromise) {
+          try {
+            await this.openPromise;
+          } catch {}
+        }
+        await this._releaseResources();
+      })();
+    }
+    return this.closePromise;
+  }
+
+  _releaseResources() {
+    if (!this.releasePromise) this.releasePromise = this._release();
+    return this.releasePromise;
+  }
+
+  async _release() {
+    const reader = this.reader;
+    const writer = this.writer;
+    const readTask = this.readTask;
+    this.reader = null;
+    this.writer = null;
+    this.readTask = null;
+
+    if (reader) {
+      try {
+        await reader.cancel();
+      } catch {}
+      try {
+        await readTask;
+      } catch {}
+      try {
+        reader.releaseLock();
+      } catch {}
+    }
+    // Keep lock releases independent: a missing/failed reader must not leave
+    // the writer locked, which would in turn prevent SerialPort.close().
+    if (writer) {
+      try {
+        writer.releaseLock();
+      } catch {}
+    }
     try {
       await this.port.close();
     } catch {}

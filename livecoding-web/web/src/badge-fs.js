@@ -23,8 +23,6 @@ import {
 const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
 export function initBadgeFs({ mock = false } = {}) {
-  let client = null; // at most one live ReplClient at a time
-
   async function connect(anyDevice) {
     let port;
     if (mock) {
@@ -32,36 +30,31 @@ export function initBadgeFs({ mock = false } = {}) {
     } else {
       port = await requestBadgePort({ anyDevice }); // throws if the user cancels
     }
-    client = new ReplClient(port);
+    const client = new ReplClient(port);
     try {
       await client.open();
     } catch (err) {
       // The device is in the chooser but open() failed — on Linux almost always
       // a port-permission problem, not a wedged badge. Tag it so the dialog can
       // show the real fix (shared with flash.js via port-help.js).
-      client = null;
       err.kind = "open";
       throw err;
     }
-    await client.interrupt(); // stop the scheduler (freezes the running app)
-    await client.enterRaw();
+    return client;
   }
 
-  async function disconnect({ reboot = true } = {}) {
-    const c = client;
-    client = null;
-    if (!c) return;
+  async function disconnect(client, { reboot = true } = {}) {
     // Reboot brings the scheduler (and, after a write, the edited app) back
     // cleanly — same machine.reset() as the flash cleanup. Best-effort: never
     // leave without trying to revive the badge.
     if (reboot) {
       try {
-        await c.rebootFirmware();
+        await client.rebootFirmware();
       } catch {
         /* the write can race the CDC vanishing — that's the reset landing */
       }
     }
-    await c.close();
+    await client.close();
   }
 
   // Run one script start-to-finish in its own session, streaming "!J" events to
@@ -69,8 +62,15 @@ export function initBadgeFs({ mock = false } = {}) {
   // listed?"). onProgress(text) is for human status lines in the dialog.
   async function session(script, { onEvent, onProgress, timeoutMs = 30000, anyDevice = false }) {
     onProgress?.("waiting for the port…");
-    await connect(anyDevice);
+    let client = null;
     try {
+      // Keep the client local to this operation. Closing and reopening the
+      // dialog can overlap sessions while an uncancellable chooser/command
+      // settles; a shared slot would let one session exec on or close another
+      // session's port.
+      client = await connect(anyDevice);
+      await client.interrupt(); // stop the scheduler (freezes the running app)
+      await client.enterRaw();
       onProgress?.("talking to the badge…");
       const dec = new TextDecoder();
       const parse = jsonLineParser(onEvent);
@@ -79,8 +79,10 @@ export function initBadgeFs({ mock = false } = {}) {
         onStdout: (bytes) => parse(dec.decode(bytes, { stream: true })),
       });
     } finally {
-      onProgress?.("rebooting the badge…");
-      await disconnect({ reboot: true });
+      if (client) {
+        onProgress?.("rebooting the badge…");
+        await disconnect(client, { reboot: true });
+      }
     }
   }
 
@@ -139,7 +141,5 @@ export function initBadgeFs({ mock = false } = {}) {
       if (!write) throw new Error("the write never completed");
       return write; // {stage:"write", ok:true, bytes}
     },
-
-    disconnect,
   };
 }

@@ -4,7 +4,7 @@
 # paused (time.ticks_ms() is frozen but frames keep rendering) — the list
 # would grow ~20 entries/second forever.
 import _sim
-import time
+import _time
 
 
 def gfx_init():
@@ -16,7 +16,9 @@ times = []
 
 def end_frame(ctx):
     global times
-    now = time.ticks_ms()
+    # FPS is a wall-clock measurement. Virtual badge time can be paused or run
+    # at 4x, neither of which should inflate/deflate the displayed frame rate.
+    now = int(_time.monotonic() * 1000)
     times.append(now)
     times = [t for t in times if t > now - 1000][-64:]
     _sim.display_update(ctx)

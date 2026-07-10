@@ -157,7 +157,7 @@ async def _input_pump():
         await asyncio.sleep(0.03)
 
 
-_state = {"app": None, "task": None}
+_state = {"app": None, "src": None, "task": None, "input_task": None}
 
 
 def _instantiate(src):
@@ -233,6 +233,63 @@ def _carry_state(old, new):
                 pass
 
 
+def _handler_owners():
+    """Return every object that currently owns event-bus handlers."""
+    return set(eventbus.handlers) | set(eventbus.async_handlers)
+
+
+def _discard_new_handlers(previous):
+    """Undo registrations made by a candidate that did not survive probing.
+
+    A constructor can register handlers and then raise before `_instantiate`
+    returns, so keeping only a `new is not None` cleanup guard leaks that
+    half-constructed instance into later swaps.
+    """
+    for owner in _handler_owners() - previous:
+        eventbus.deregister(owner)
+
+
+def _tasks():
+    scheduler_task = _state.get("task")
+    if scheduler_task is None:
+        return set()
+    return set(asyncio.all_tasks(scheduler_task.get_loop()))
+
+
+def _discard_new_tasks(previous):
+    """Cancel tasks spawned by a constructor/probe that was rejected."""
+    for task in _tasks() - previous:
+        task.cancel()
+
+
+def _queue_snapshot():
+    queue = eventbus.event_queue
+    return list(queue._queue), queue._jncnt
+
+
+def _restore_queue(snapshot):
+    queued, joined = snapshot
+    queue = eventbus.event_queue
+    queue._queue[:] = queued
+    queue._jncnt = joined
+    queue._upd_jnevt(0)
+
+
+def _instantiate_candidate(src, queue_before):
+    """Instantiate without letting constructor events escape before commit.
+
+    Successful constructor events are returned for replay once the candidate
+    is accepted. On failure the queue is simply restored.
+    """
+    queued, _ = queue_before
+    try:
+        instance = _instantiate(src)
+        events = list(eventbus.event_queue._queue[len(queued) :])
+        return instance, events
+    finally:
+        _restore_queue(queue_before)
+
+
 def _probe(app_instance):
     """Run one hidden update+draw against a throwaway drawlist so runtime
     errors (not just syntax errors) reject a swap BEFORE the old app is
@@ -243,17 +300,29 @@ def _probe(app_instance):
 
     sim = _simmod._sim
     led_buf, led_now = list(sim.led_state_buf), list(sim.led_state)
+    queue_before = _queue_snapshot()
     dctx = _ctx._wasm.ctx_new_drawlist(240, 240)
     try:
         app_instance.update(0)
         app_instance.draw(_ctx.Context(dctx))
+        queued, _ = queue_before
+        # The accepted instance keeps mutations made by its probe (for example
+        # a one-shot `self.fg = True` flag), so its corresponding one-shot
+        # events must be replayed at commit rather than silently discarded.
+        return list(eventbus.event_queue._queue[len(queued) :])
     finally:
-        _ctx._wasm.ctx_destroy(dctx)
-        sim.led_state_buf, sim.led_state = led_buf, led_now
-        # If the probe posted LED colours, put the real ones back on the page.
-        chost.setLeds(
-            ",".join(f"{r:.4f} {g:.4f} {b:.4f}" for (r, g, b) in led_now)
-        )
+        try:
+            _ctx._wasm.ctx_destroy(dctx)
+        finally:
+            # update() commonly emits foreground/pattern events. A probe is a
+            # transaction: none of those candidate-side effects may reach the
+            # real scheduler, especially when the candidate is rejected.
+            _restore_queue(queue_before)
+            sim.led_state_buf, sim.led_state = led_buf, led_now
+            # If the probe posted LED colours, put the real ones back on the page.
+            chost.setLeds(
+                ",".join(f"{r:.4f} {g:.4f} {b:.4f}" for (r, g, b) in led_now)
+            )
 
 
 def _clear_leds():
@@ -270,33 +339,48 @@ def swap_app(src, carry=True):
     Returns True if the new code took over, False if the old app kept running."""
     old = _state["app"]
     new = None
+    previous_handlers = _handler_owners()
+    previous_tasks = _tasks()
+    queue_before = _queue_snapshot()
+    constructor_events = []
+    probe_events = []
     try:
-        with open(LIVE_FILE, "w") as f:
-            f.write(src)
-        new = _instantiate(src)
+        new, constructor_events = _instantiate_candidate(src, queue_before)
         if old is not None and carry:
             _carry_state(old, new)
         try:
-            _probe(new)
+            probe_events = _probe(new)
         except Exception:
             if old is None or not carry:
                 raise
             # The carried state may be what broke it (e.g. an index carried
             # into a container the edit just shrank). Retry pristine before
             # rejecting a possibly-valid edit.
-            eventbus.deregister(new)
-            new = _instantiate(src)
-            _probe(new)
+            _discard_new_handlers(previous_handlers)
+            _discard_new_tasks(previous_tasks)
+            new, constructor_events = _instantiate_candidate(src, queue_before)
+            probe_events = _probe(new)
+        # LIVE_FILE is the reset source and must always describe the accepted
+        # app. A rejected candidate used to overwrite it before validation,
+        # making the reset button silently retry broken code.
+        with open(LIVE_FILE, "w") as f:
+            f.write(src)
     except Exception as e:
         _report("swap", e)
-        if new is not None:  # drop Buttons handlers the failed instance registered
-            eventbus.deregister(new)
+        _discard_new_handlers(previous_handlers)
+        _discard_new_tasks(previous_tasks)
         return False
 
     if old is not None:
         eventbus.emit(RequestStopAppEvent(app=old))
     eventbus.emit(RequestStartAppEvent(new, foreground=True))
+    # Replay one-shot candidate events only after StartApp. Foreground-required
+    # handlers and RequestForegroundPush would otherwise run before the new app
+    # belongs to the scheduler and be ignored.
+    for event in constructor_events + probe_events:
+        eventbus.emit(event)
     _state["app"] = new
+    _state["src"] = src
     if "leds" not in src:
         _clear_leds()  # incoming app never drives the ring: don't inherit glow
     return True
@@ -304,10 +388,8 @@ def swap_app(src, carry=True):
 
 def reset_app():
     """Fresh instance of the current code, no state carry-over."""
-    try:
-        with open(LIVE_FILE) as f:
-            src = f.read()
-    except OSError:
+    src = _state["src"]
+    if src is None:
         return False
     return swap_app(src, carry=False)
 
@@ -325,7 +407,7 @@ def boot():
             _report("fatal", exc)
 
     _state["task"].add_done_callback(_crashed)
-    asyncio.ensure_future(_input_pump())
+    _state["input_task"] = asyncio.ensure_future(_input_pump())
 
 
 boot()

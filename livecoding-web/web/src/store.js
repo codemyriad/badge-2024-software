@@ -4,13 +4,13 @@
 //   tlp.snippets.v1   [{id, name, code, basedOn, createdAt, updatedAt}, ...]
 //   tlp.drafts.v1     {refKey: {code, at}, ...}   unsaved buffers, autosaved
 //
-// Drafts exist so the editor NEVER loses work: every debounced edit lands
+// Drafts exist so the editor NEVER loses work: every edit lands immediately
 // here, keyed by what was being edited ("demo:tixy", "snip:<id>", "new").
 // Saving promotes the draft into a snippet and clears it.
 //
-// Share links (#gz/<data>) hold the whole program in the URL: deflate-raw +
-// base64url, via the browser-native CompressionStream — no library needed.
-// ~5 KB of Python becomes a ~1.5 KB URL. Works on any static host.
+// Legacy share links (#gz/<data>) hold a program in the URL as deflate-raw +
+// base64url. The editor still decodes existing links, but no longer carries an
+// unused link-generation path.
 
 const SNIPPETS_KEY = "tlp.snippets.v1";
 const DRAFTS_KEY = "tlp.drafts.v1";
@@ -73,7 +73,17 @@ export function storageIsPersistent() {
 
 export function listSnippets() {
   const all = readJson(SNIPPETS_KEY, []);
-  return all.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  if (!Array.isArray(all)) return [];
+  return all
+    .filter(
+      (snippet) =>
+        snippet &&
+        typeof snippet === "object" &&
+        typeof snippet.id === "string" &&
+        typeof snippet.name === "string" &&
+        typeof snippet.code === "string"
+    )
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
 }
 
 export function getSnippet(id) {
@@ -132,12 +142,17 @@ export function uniqueName(base) {
 // --- drafts (autosaved unsaved buffers) --------------------------------------
 
 export function getDraft(refKey) {
-  const d = readJson(DRAFTS_KEY, {})[refKey];
-  return d ? d.code : null;
+  const drafts = readJson(DRAFTS_KEY, {});
+  if (!drafts || typeof drafts !== "object" || Array.isArray(drafts)) return null;
+  const draft = drafts[refKey];
+  return draft && typeof draft.code === "string" ? draft.code : null;
 }
 
 export function setDraft(refKey, code) {
-  const drafts = readJson(DRAFTS_KEY, {});
+  const stored = readJson(DRAFTS_KEY, {});
+  const drafts = stored && typeof stored === "object" && !Array.isArray(stored)
+    ? stored
+    : {};
   drafts[refKey] = { code, at: Date.now() };
   const keys = Object.keys(drafts);
   if (keys.length > MAX_DRAFTS) {
@@ -150,7 +165,10 @@ export function setDraft(refKey, code) {
 }
 
 export function clearDraft(refKey) {
-  const drafts = readJson(DRAFTS_KEY, {});
+  const stored = readJson(DRAFTS_KEY, {});
+  const drafts = stored && typeof stored === "object" && !Array.isArray(stored)
+    ? stored
+    : {};
   if (refKey in drafts) {
     delete drafts[refKey];
     writeJson(DRAFTS_KEY, drafts);
@@ -167,51 +185,7 @@ export function exportAll() {
   );
 }
 
-// Merge: same id + same code -> skip; same id + different code -> keep both
-// (the imported one gets a fresh id and "(imported)" name); new id -> add.
-export function importAll(jsonText) {
-  const data = JSON.parse(jsonText);
-  const incoming = Array.isArray(data) ? data : data.snippets;
-  if (!Array.isArray(incoming)) throw new Error("not a snippet export");
-  const all = listSnippets();
-  const byId = new Map(all.map((s) => [s.id, s]));
-  let added = 0,
-    skipped = 0;
-  for (const raw of incoming) {
-    if (!raw || typeof raw.code !== "string" || typeof raw.name !== "string") {
-      skipped++;
-      continue;
-    }
-    const existing = raw.id ? byId.get(raw.id) : null;
-    if (existing && existing.code === raw.code) {
-      skipped++;
-      continue;
-    }
-    const snip = {
-      id: existing || !raw.id ? newId() : raw.id,
-      name: existing ? uniqueName(`${raw.name} (imported)`) : raw.name,
-      code: raw.code,
-      basedOn: raw.basedOn || null,
-      createdAt: raw.createdAt || Date.now(),
-      updatedAt: raw.updatedAt || Date.now(),
-    };
-    all.push(snip);
-    byId.set(snip.id, snip);
-    added++;
-  }
-  writeJson(SNIPPETS_KEY, all);
-  return { added, skipped };
-}
-
 // --- share links ----------------------------------------------------------------
-
-const b64url = (bytes) => {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-};
 
 const b64urlDecode = (s) => {
   const b = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
@@ -221,14 +195,6 @@ const b64urlDecode = (s) => {
 async function pump(bytes, stream) {
   const out = new Blob([bytes]).stream().pipeThrough(stream);
   return new Uint8Array(await new Response(out).arrayBuffer());
-}
-
-export async function encodeShare(code) {
-  const packed = await pump(
-    new TextEncoder().encode(code),
-    new CompressionStream("deflate-raw")
-  );
-  return b64url(packed);
 }
 
 export async function decodeShare(data) {

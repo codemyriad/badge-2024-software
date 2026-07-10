@@ -1,4 +1,4 @@
-/* Tildagon live playground — "icon dock + browse flyout" redesign (option 1C).
+/* Tildagon studio — editor, programs drawer, and live badge emulator.
    Dark, dense, lime accent; tokens transcribed from the design handoff. */
 
 /* IBM Plex, vendored by build.sh into dist/fonts/ (the site stays zero-CDN).
@@ -1028,12 +1028,31 @@ code {
 }
 #transport > button:hover:not(:disabled) { background: var(--btn-hover); }
 #transport > button:disabled { opacity: 0.35; cursor: default; }
-/* Badge-pace 🐢/🐇 is a latched mode: keep the lit state visibly different. */
-#btn-pace.on {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-22);
+#time-controls {
+  flex: 1;
+  min-width: 120px;
+  display: grid;
+  gap: 6px;
 }
-
+#pace-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  color: #c9c9c4;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#pace {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+#speed-row { display: flex; align-items: center; gap: 8px; }
 #speed-wrap { flex: 1; display: flex; align-items: center; min-width: 40px; }
 #speed {
   flex: 1;
@@ -1293,6 +1312,8 @@ code {
 /* --- middling widths: shrink the emulator before the editor starves -------------- */
 @media (max-width: 1250px) and (min-width: 901px) {
   #badge-pane { width: 380px; }
+  #transport { gap: 8px; padding-inline: 12px; }
+  #stat-t { display: none; }
 }
 
 /* --- narrow screens --------------------------------------------------------- */
@@ -1437,7 +1458,12 @@ code {
     transform: none;
     pointer-events: auto;
   }
-  body.float-active.badge-expanded #transport { width: 100%; }
+  body.float-active.badge-expanded #transport {
+    width: 100%;
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  body.float-active.badge-expanded #stat-t { display: none; }
   body.float-active.badge-expanded #console { width: calc(100% - 32px); }
   /* Touch devices have no hover: surface the button hotspots so they're usable. */
   body.float-active.badge-expanded .btn-hotspot {

@@ -13,7 +13,7 @@
 
 import { serialSupported, requestBadgePort, ReplClient } from "./serial.js";
 import { SCAN_SCRIPT, buildFlashScript, jsonLineParser } from "./badge-scripts.js";
-import { slimPython, EEPROM_BUDGET } from "./library.js";
+import { slimPython, EEPROM_BUDGET } from "./source.js";
 import { createMockPort } from "./mockserial.js";
 import { compileMpy } from "./mpy.js";
 import { portOpenHelp } from "./port-help.js";
@@ -60,13 +60,13 @@ export function initFlash({ getCode, getName }) {
     interrupted: false, // we stopped the scheduler: owe the badge a reboot
     firmware: undefined, // reported version string, or null if unknown
     devices: [],
-    code: "",
     slim: "",
     mpy: null, // Uint8Array | null
     mpyError: null,
     chosen: null,
     error: "",
     errorKind: "", // "" | "open" — "open" gets the port-access help panel
+    rebooted: false,
     // The form lives in state, not the DOM: render() rebuilds the dialog's
     // innerHTML on every selection, so reading inputs back at flash time would
     // get the freshly-defaulted values, not what the user typed/picked.
@@ -74,7 +74,25 @@ export function initFlash({ getCode, getName }) {
     log: [],
   };
 
+  // Every open dialog gets a generation. Async work from an older generation
+  // may finish, but must never render into (or replace data in) a newer one.
+  let generation = 0;
+  let activeTask = null;
+  let cleanupTail = Promise.resolve();
+
   // --- helpers -----------------------------------------------------------------
+
+  const isCurrent = (token) => token === generation;
+
+  function startOperation(work) {
+    const task = work();
+    activeTask = task;
+    const clear = () => {
+      if (activeTask === task) activeTask = null;
+    };
+    task.then(clear, clear);
+    return task;
+  }
 
   function setPhase(phase) {
     state.phase = phase;
@@ -86,19 +104,45 @@ export function initFlash({ getCode, getName }) {
     if (state.phase === "flashing" || state.phase === "scanning") render();
   }
 
-  async function cleanup({ reboot = true } = {}) {
-    const { client } = state;
-    state.client = null;
-    if (!client) return;
-    if (reboot && state.interrupted) {
-      try {
-        await client.rebootFirmware();
-      } catch {
-        /* best effort: never leave without trying to revive the badge */
+  function disposeClient(client, { reboot = false, after = null } = {}) {
+    const previous = cleanupTail;
+    const task = (async () => {
+      await previous;
+      if (after) {
+        try {
+          await after;
+        } catch {
+          /* the operation's own error path will have recorded the failure */
+        }
       }
-    }
+      if (!client) return { rebooted: false };
+
+      let rebooted = false;
+      if (reboot) {
+        try {
+          await client.rebootFirmware();
+          rebooted = true;
+        } catch {
+          /* best effort: closing the port is still mandatory */
+        }
+      }
+      await client.close();
+      return { rebooted };
+    })();
+    // Serialize disposals so a newly selected port cannot race an old port's
+    // reboot/close sequence. Keep the tail fulfilled for subsequent cleanup.
+    cleanupTail = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  function cleanup({ reboot = true, after = null } = {}) {
+    const { client, interrupted } = state;
+    state.client = null;
     state.interrupted = false;
-    await client.close();
+    return disposeClient(client, { reboot: reboot && interrupted, after });
   }
 
   function appName() {
@@ -109,7 +153,8 @@ export function initFlash({ getCode, getName }) {
 
   // --- connect + scan -----------------------------------------------------------
 
-  async function connectAndScan(anyDevice) {
+  async function connectAndScan(anyDevice, token) {
+    if (!isCurrent(token)) return;
     try {
       setPhase("connecting");
       let port;
@@ -119,34 +164,57 @@ export function initFlash({ getCode, getName }) {
         try {
           port = await requestBadgePort({ anyDevice });
         } catch {
-          setPhase("pickport"); // user dismissed the chooser
+          if (isCurrent(token)) setPhase("pickport"); // user dismissed the chooser
           return;
         }
       }
-      state.client = new ReplClient(port);
+      // The chooser/open cannot be cancelled. If the dialog was closed or
+      // reopened while either was pending, discard the result instead of
+      // attaching it to the new dialog session.
+      if (!isCurrent(token)) return;
+
+      const client = new ReplClient(port);
+      // Attach before awaiting open so dialog-close can also account for an
+      // uncancellable SerialPort.open() that is still in progress.
+      state.client = client;
+      state.interrupted = false;
       try {
-        await state.client.open();
+        await client.open();
       } catch (err) {
         // The device is in the chooser but open() failed — on Linux this is
         // almost always a port-permission problem (not a wedged badge), which
         // the generic "unplug/replug" message actively misdirects. Tag it so
         // the error panel can offer the real fix.
+        if (state.client !== client) return; // close/reopen owns its cleanup
         state.client = null;
-        fail(err, "open");
+        await disposeClient(client);
+        if (isCurrent(token)) await fail(err, "open", token);
+        return;
+      }
+      if (!isCurrent(token)) {
+        if (state.client === client) {
+          state.client = null;
+          await disposeClient(client);
+        }
         return;
       }
 
       state.log = [];
       setPhase("scanning");
       logLine("stopping the badge scheduler…");
-      await state.client.interrupt();
+      // Sending the interrupt may already stop the scheduler even if the
+      // response is lost, so conservatively owe the badge a reboot from here.
       state.interrupted = true;
-      await state.client.enterRaw();
+      await client.interrupt();
+      if (!isCurrent(token)) return;
+      await client.enterRaw();
+      if (!isCurrent(token)) return;
       logLine("scanning hexpansion ports 1–6…");
 
       state.devices = [];
       state.firmware = undefined;
       const parse = jsonLineParser((ev) => {
+        if (!isCurrent(token)) return;
         if (ev.done) return;
         if ("fw" in ev) {
           state.firmware = ev.fw;
@@ -160,21 +228,26 @@ export function initFlash({ getCode, getName }) {
         else state.devices.push(ev);
       });
       const dec = new TextDecoder();
-      await state.client.exec(SCAN_SCRIPT, {
+      await client.exec(SCAN_SCRIPT, {
         timeoutMs: 30000,
         onStdout: (bytes) => parse(dec.decode(bytes, { stream: true })),
       });
-      setPhase("pick");
+      if (isCurrent(token)) setPhase("pick");
     } catch (err) {
-      fail(err);
+      // Closing the dialog detaches the client and arranges cleanup after this
+      // command settles. Its expected fallout must not become the next
+      // dialog's error screen.
+      if (isCurrent(token)) await fail(err, "", token);
     }
   }
 
   // --- flash ---------------------------------------------------------------------
 
-  async function flash() {
+  async function flash(token) {
+    if (!isCurrent(token) || state.phase !== "pick") return;
     const dev = state.devices.find((d) => d.port === state.chosen);
-    if (!dev) return;
+    const client = state.client;
+    if (!dev || !client) return;
     const useMpy = state.form.fmt === "mpy" && state.mpy;
     const payload = useMpy ? state.mpy : new TextEncoder().encode(state.slim);
     const vid = parseHex(state.form.vid, DEFAULT_VID);
@@ -182,6 +255,7 @@ export function initFlash({ getCode, getName }) {
     const name = state.form.name.replace(/[^\x20-\x7e]/g, "").slice(0, 9) || "myapp";
 
     state.log = [];
+    state.rebooted = false;
     setPhase("flashing");
     logLine(`flashing ${payload.length} bytes (${useMpy ? "app.mpy" : "app.py"}) to port ${dev.port}…`);
 
@@ -203,6 +277,7 @@ export function initFlash({ getCode, getName }) {
         write: "app written + read back byte-for-byte",
       };
       const parse = jsonLineParser((ev) => {
+        if (!isCurrent(token)) return;
         if (ev.ok === false) {
           failed = ev;
           logLine(`✗ ${ev.stage}: ${ev.error}`, "err");
@@ -216,42 +291,60 @@ export function initFlash({ getCode, getName }) {
         }
       });
       const dec = new TextDecoder();
-      await state.client.exec(script, {
+      await client.exec(script, {
         timeoutMs: 60000,
         onStdout: (bytes) => parse(dec.decode(bytes, { stream: true })),
       });
+      if (!isCurrent(token)) return;
       if (failed) {
+        const result = await cleanup({ reboot: true });
+        if (!isCurrent(token)) return;
+        state.rebooted = result.rebooted;
         setPhase("flashfail");
         return;
       }
       logLine("rebooting the badge…");
       render();
-      await cleanup({ reboot: true });
-      setPhase("done");
+      const result = await cleanup({ reboot: true });
+      if (isCurrent(token)) {
+        state.rebooted = result.rebooted;
+        setPhase("done");
+      }
     } catch (err) {
-      fail(err);
+      if (isCurrent(token)) await fail(err, "", token);
     }
   }
 
-  function fail(err, kind = "") {
+  async function fail(err, kind = "", token = generation) {
+    if (!isCurrent(token)) return;
     state.error = err?.traceback || err?.message || String(err);
     state.errorKind = kind;
-    cleanup({ reboot: true });
+    const result = await cleanup({ reboot: true });
+    if (!isCurrent(token)) return;
+    state.rebooted = result.rebooted;
     setPhase("error");
   }
 
   // --- payload preparation ---------------------------------------------------------
 
-  async function preparePayloads() {
-    state.code = getCode();
-    state.slim = slimPython(state.code);
+  async function preparePayloads(token) {
+    const code = getCode();
+    const slim = slimPython(code);
+    if (!isCurrent(token)) return;
+
+    state.slim = slim;
     state.mpy = null;
     state.mpyError = null;
+    let mpy = null;
+    let mpyError = null;
     try {
-      state.mpy = await compileMpy(state.code);
+      mpy = await compileMpy(code);
     } catch (err) {
-      state.mpyError = err.message;
+      mpyError = err?.message || String(err);
     }
+    if (!isCurrent(token)) return;
+    state.mpy = mpy;
+    state.mpyError = mpyError;
     if (state.phase === "pick") render();
   }
 
@@ -300,12 +393,17 @@ export function initFlash({ getCode, getName }) {
       html += `<div class="flash-body">${renderLog()}
         <p class="flash-err">The flash did not complete. If the header would not stick,
         the P1 jumper is probably shorted (shorted = write-protected) — open it and retry.</p>
-        <p>The badge has been rebooted.</p>
+        <p>${state.rebooted
+          ? "The badge has been rebooted."
+          : "The badge could not be rebooted; unplug/replug it before retrying."}</p>
         <button class="tbtn flash-primary" data-act="connect">try again</button></div>`;
     } else if (phase === "done") {
       html += `<div class="flash-body">${renderLog()}
-        <p class="flash-ok">✓ Flashed. The badge is rebooting — the hexpansion will mount
-        and your app takes the screen. Short P1 afterwards to write-protect it.</p>
+        ${state.rebooted
+          ? `<p class="flash-ok">✓ Flashed. The badge is rebooting — the hexpansion will mount
+             and your app takes the screen. Short P1 afterwards to write-protect it.</p>`
+          : `<p class="flash-err">The program was flashed, but the badge could not be
+             rebooted automatically. Unplug/replug it to launch the new app.</p>`}
         <button class="tbtn flash-primary" data-act="connect">flash another</button>
         <button class="tbtn" data-act="close">done</button></div>`;
     } else if (phase === "error" && state.errorKind === "open") {
@@ -315,8 +413,10 @@ export function initFlash({ getCode, getName }) {
     } else if (phase === "error") {
       html += `<div class="flash-body">
         <p class="flash-err">${esc(state.error)}</p>
-        <p>The badge was rebooted (if it was reachable). Unplug/replug usually clears
-        a wedged port.</p>
+        <p>${state.rebooted
+          ? "The badge was rebooted."
+          : "The badge could not be rebooted automatically."} Unplug/replug usually
+        clears a wedged port.</p>
         <button class="tbtn flash-primary" data-act="connect">try again</button></div>`;
     }
 
@@ -424,13 +524,23 @@ export function initFlash({ getCode, getName }) {
   function wire() {
     dialog.querySelector('[data-act="close"]')?.addEventListener("click", () => dialog.close());
     dialog.querySelector('[data-act="connect"]')?.addEventListener("click", async () => {
+      const token = generation;
+      if (state.phase === "connecting") return;
+      const anyDevice = $("#flash-anydev")?.checked;
+      setPhase("connecting");
       await cleanup({ reboot: false }); // "flash another": fresh session
-      connectAndScan($("#flash-anydev")?.checked);
+      if (isCurrent(token)) void startOperation(() => connectAndScan(anyDevice, token));
     });
-    dialog.querySelector('[data-act="flash"]')?.addEventListener("click", flash);
+    dialog.querySelector('[data-act="flash"]')?.addEventListener("click", () => {
+      const token = generation;
+      void startOperation(() => flash(token));
+    });
     dialog.querySelector('[data-act="rescan"]')?.addEventListener("click", async () => {
+      const token = generation;
+      if (state.phase !== "pick") return;
+      setPhase("connecting");
       await cleanup({ reboot: true });
-      connectAndScan(false);
+      if (isCurrent(token)) void startOperation(() => connectAndScan(false, token));
     });
     for (const radio of dialog.querySelectorAll('input[name="flash-port"]')) {
       radio.addEventListener("change", () => {
@@ -457,22 +567,32 @@ export function initFlash({ getCode, getName }) {
   // --- entry ----------------------------------------------------------------------
 
   $("#btn-flash").addEventListener("click", () => {
+    const token = ++generation;
     state.phase = "pickport";
     state.log = [];
+    state.devices = [];
+    state.chosen = null;
+    state.firmware = undefined;
+    state.slim = "";
+    state.mpy = null;
+    state.mpyError = null;
+    state.error = "";
+    state.errorKind = "";
+    state.rebooted = false;
     state.form = { name: appName(), fmt: "py", vid: hex4(DEFAULT_VID), pid: hex4(DEFAULT_PID) };
-    preparePayloads();
     render();
     dialog.showModal();
+    void preparePayloads(token);
   });
 
   dialog.addEventListener("close", () => {
-    cleanup({ reboot: true });
-    setPhaseSafe("idle");
+    generation += 1;
+    state.phase = "idle"; // no render: the dialog is closed
+    // Let an in-flight REPL command reach its prompt before rebooting. This
+    // avoids two consumers racing over the same raw-REPL byte stream.
+    const after = state.client && state.interrupted ? activeTask : null;
+    void cleanup({ reboot: true, after });
   });
-
-  function setPhaseSafe(p) {
-    state.phase = p; // no render: the dialog is closed
-  }
 
   return {
     // QA hooks

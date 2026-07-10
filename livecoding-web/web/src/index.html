@@ -72,11 +72,18 @@
         <button id="btn-pause" title="pause badge time">❚❚</button>
         <button id="btn-step" title="advance one frame (50 ms)" disabled>⏭</button>
         <button id="btn-reset" title="restart the app (fresh state)">↺</button>
-        <button id="btn-pace" aria-pressed="true">🐢</button>
-        <label id="speed-wrap">
-          <input id="speed" type="range" min="-1" max="0.602" step="0.05" value="0">
-        </label>
-        <span id="speed-label">1.0×</span>
+        <div id="time-controls">
+          <label id="pace-wrap">
+            <input id="pace" type="checkbox" checked>
+            <span>Emulate slow speed</span>
+          </label>
+          <div id="speed-row">
+            <label id="speed-wrap" title="badge time multiplier">
+              <input id="speed" type="range" min="-1" max="0.602" step="0.05" value="0">
+            </label>
+            <span id="speed-label">1.0×</span>
+          </div>
+        </div>
         <span class="stat" id="stat-t"></span>
         <span class="stat" id="stat-fps"></span>
       </div>

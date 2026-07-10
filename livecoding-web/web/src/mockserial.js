@@ -41,7 +41,16 @@ export function createMockPort() {
   const mode = new URLSearchParams(location.search).get("mockserial");
   const SCAN_RESULT = scanResult(mode);
   let out = null; // ReadableStream controller
-  const emit = (s) => out?.enqueue(typeof s === "string" ? enc.encode(s) : s);
+  let closed = false;
+  const emit = (s) => {
+    if (closed || !out) return;
+    try {
+      out.enqueue(typeof s === "string" ? enc.encode(s) : s);
+    } catch {
+      closed = true;
+      out = null;
+    }
+  };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const WINDOW = 128;
@@ -101,7 +110,7 @@ export function createMockPort() {
       const port = Number(portMatch[1]);
       const isPy = src.includes('"app.py"') && !src.includes('"app.mpy"');
       const b64 = src.match(/a2b_base64\("([^"]*)"\)/)?.[1] || "";
-      const bytes = Math.floor((b64.length * 3) / 4);
+      const bytes = b64 ? atob(b64).length : 0;
       const J = (o) => emit("!J" + JSON.stringify(o) + "\r\n");
       await sleep(80);
       J({ stage: "detect", ok: true, addr: 0x50 });
@@ -131,11 +140,14 @@ export function createMockPort() {
   // client is already in _readUntil when output streams — exercising the
   // incremental onStdout path.
   function finishExec(src) {
-    runScript(src).then(() => {
-      emit("\x04"); // end of stdout
-      emit("\x04"); // empty error section
-      emit(">");
-    });
+    runScript(src)
+      .then(() => {
+        if (closed) return;
+        emit("\x04"); // end of stdout
+        emit("\x04"); // empty error section
+        emit(">");
+      })
+      .catch(() => {});
   }
 
   const noRawPaste = mode === "classic" || mode === "old";
@@ -235,6 +247,7 @@ export function createMockPort() {
   return {
     readable: new ReadableStream({
       start(c) {
+        closed = false;
         out = c;
       },
     }),
@@ -245,9 +258,11 @@ export function createMockPort() {
     }),
     async open() {},
     async close() {
+      closed = true;
       try {
         out?.close();
       } catch {}
+      out = null;
     },
     async setSignals() {},
     getInfo: () => ({ usbVendorId: 0x16d0, usbProductId: 0x120e }),

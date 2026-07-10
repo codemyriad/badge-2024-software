@@ -100,10 +100,10 @@ print("!J" + json.dumps({"done": True}))
 // by buildFlashScript(). Plain tokens, not str.format: the script itself
 // contains every brace under the sun.
 const FLASH_TEMPLATE = `
-import binascii, json, os, struct, time, vfs
+import binascii, json, os, time, vfs
 from machine import I2C
 from system.hexpansion.header import HexpansionHeader
-from system.hexpansion.util import detect_eeprom_addr, read_hexpansion_header, get_hexpansion_block_devices
+from system.hexpansion.util import detect_eeprom_addr, get_hexpansion_block_devices
 
 PORT = __PORT__
 VID = __VID__
@@ -179,7 +179,7 @@ try:
         fail("header", "header did not stick - P1 write-protect jumper shorted?")
     J(stage="header", ok=True)
 
-    eep, part = get_hexpansion_block_devices(i2c, hdr, addr, addr_len=alen)
+    _, part = get_hexpansion_block_devices(i2c, hdr, addr, addr_len=alen)
     vfs.VfsLfs2.mkfs(part)
     vfs.mount(part, MP)
     st = os.statvfs(MP)
