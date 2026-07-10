@@ -177,11 +177,16 @@ function onPointerUp(ev) {
 }
 
 // --- resize (while active, same side of the breakpoint) ---------------------
-function onResize() {
+function reflow() {
   if (!active || expanded) return;
   const x = parseFloat(pane.style.getPropertyValue("--fx"));
   const y = parseFloat(pane.style.getPropertyValue("--fy"));
   if (Number.isFinite(x) && Number.isFinite(y)) setPos(x, y);
+  else placeDefault();
+}
+
+function onResize() {
+  reflow();
 }
 
 // --- activate / deactivate --------------------------------------------------
@@ -246,6 +251,7 @@ export function initFloat() {
     expand: () => active && setExpanded(true),
     collapse: () => active && setExpanded(false),
     toggle: () => active && setExpanded(!expanded),
+    reflow,
     pos: () => ({
       x: parseFloat(pane.style.getPropertyValue("--fx")),
       y: parseFloat(pane.style.getPropertyValue("--fy")),

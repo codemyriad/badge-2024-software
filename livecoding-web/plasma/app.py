@@ -1,5 +1,6 @@
 # plasma (9) -- Plasma tiles. Four drifting sine waves add up to paint a 16x16
 # tile grid -- the classic demoscene plasma, no per-pixel framebuffer needed.
+# LEARN 9/15: Add simple waves; superposition turns their values into a field.
 #
 # HOW IT WORKS
 #   Every frame, each tile asks one question: "how hot am I right now?"
@@ -18,13 +19,19 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-GRID      = 16               # 4<n<24  tiles per side .. try 8 (chunky); 24 chugs the badge
-SPEED     = 1.0              # 0<n<5   animation speed ......... 0.3 lava lamp, 3.0 boiling
-WAVE_X    = 0.6              # 0<n<2   across-the-screen wave .. drag slowly: bands stretch
-WAVE_Y    = 0.7              # 0<n<2   down-the-screen wave .... try 0.0 -- it goes flat
-WAVE_DIAG = 0.45             # 0<n<2   diagonal wave ........... try 1.5: slanted stripes
-RIPPLE    = 0.7              # 0<n<3   rings from the centre ... try 2.0: tight bullseye
-OCEAN     = (0.0, 0.3, 0.5)  # deepest water in the ocean palette (press RIGHT) -- tap the swatch
+GRID      = 16               # 4<n<24  tiles/side: 8 chunky, 16 = 256, 24 = 576/slower
+SPEED     = 1.0              # 0<n<5   time multiplier: 0 freeze, 0.3 lava, 3 boiling
+WAVE_X    = 0.6              # 0<n<2   horizontal phase, rad/column: 0 flat, 1.5 tight
+WAVE_Y    = 0.7              # 0<n<2   vertical phase, rad/row: 0 flat, 1.5 tight
+WAVE_DIAG = 0.45             # 0<n<2   diagonal phase, rad/cell: 0 flat, 1.5 stripes
+RIPPLE    = 0.7              # 0<n<3   radial phase, rad/cell: 0 flat, 2 bullseye
+OCEAN     = (0.0, 0.3, 0.5)  # deep-water RGB (each 0..1); (0, .6, .4) = green sea
+
+# ------------------------------ try this --------------------------------------
+# - set WAVE_X, WAVE_Y and WAVE_DIAG to 0.0: remove three terms; only rings remain
+# - set the rings term's 1.7 time rate to 0.0: frozen rings plus three moving waves
+# - add `def mint(v): return (v * .3, v, v * .7)` to PALETTES: same values,
+#   different mapping from scalar heat to visible colour
 
 TILE = 240.0 / max(GRID, 1)  # px per tile (max() survives a drag to zero)
 CENTRE = (GRID - 1) / 2.0    # the spot the ripple wave spreads from
@@ -38,7 +45,7 @@ def heat(fx, fy, t):
     across = math.sin(fx * WAVE_X + t)
     down = math.sin(fy * WAVE_Y - t * 1.1)
     diag = math.sin((fx + fy) * WAVE_DIAG + t * 0.7)
-    rings = math.sin(((fx * fx + fy * fy) ** 0.5) * RIPPLE - t * 1.7)
+    rings = math.sin(((fx * fx + fy * fy) ** 0.5) * RIPPLE - t * 1.7)  # 0<n<4 rad/s
     # each wave is -1..1, so the sum is -4..4 -> squeeze it into 0..1
     return (across + down + diag + rings + 4.0) / 8.0
 
@@ -109,11 +116,3 @@ class Plasma(app.App):
 
 
 __app_export__ = Plasma
-
-# ------------------------------ try this --------------------------------------
-# - set WAVE_X, WAVE_Y and WAVE_DIAG all to 0.0: the sliding waves go flat and
-#   a pure bullseye is left pulsing out of the centre
-# - in heat(), drag or tap the rings wave's 1.7 down to 0.0 -- the rings freeze in
-#   place while the other three waves keep sliding through them
-# - add a palette:  def mint(v): return (v * 0.3, v, v * 0.7)
-#   then put it in PALETTES and press RIGHT until the screen turns minty

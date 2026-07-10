@@ -11,15 +11,17 @@ They run on the [EMF Tildagon](https://tildagon.badge.emfcamp.org/) badge,
 and — this is the fun part — in your browser, next to their own source code,
 **live**: <https://protogon.codemyriad.io/editor/>
 
-**The point is to change them.** In the editor every plain number in the
-code is draggable, colours get a click-to-pick swatch, and edits take effect
-as you type — no run button, no reload. If an edit breaks, the badge keeps
-running the last working version while the error points at your line, so
-there is nothing to be afraid of. Each program tells you where to start:
+**The point is to change them.** In the editor every underlined, explained
+number is draggable, colours get a click-to-pick swatch, and edits take effect
+as you type — no run button, no reload. The lines that run light up and carry
+their sampled values, so loops, changing state and intermediate calculations
+do not have to be simulated in your head. If an edit breaks, the badge keeps
+running the last working version while the error points at your line. Each
+program tells you where to start:
 
-- a `HOW IT WORKS` header that explains the one idea in plain words,
+- a numbered `LEARN` objective and `HOW IT WORKS` explanation,
 - a `tweak me` block of knobs with suggested values to try,
-- a `try this` footer of small experiments that actually work.
+- an adjacent `try this` block of small comparisons that actually work.
 
 None of these ideas are new, and that's the other lesson: the header of each
 program links its prior art — arcade games, demoscene effects, screensavers,

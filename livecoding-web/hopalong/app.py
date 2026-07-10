@@ -1,5 +1,6 @@
 # hopalong (7) -- Hopalong plotter. One point hops by a fixed rule; a few thousand
 # hops paint Barry Martin's strange attractor as a slowly turning cloud.
+# LEARN 7/15: Feed each result back as the next input; iteration reveals an attractor.
 #
 # HOW IT WORKS
 #   A single point plays hopscotch. Each hop it looks at where it stands
@@ -22,19 +23,24 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-# Each preset row is (a, b, c, zoom). The attractor is touchy: nudge an a, b
-# or c a little and a completely different creature grows in its place.
+# Each row is (a, b, c, zoom): a -4..4, b/c 0..3, zoom 1..12 px/maths unit.
+# The attractor is touchy: nudge a, b or c and a different creature grows.
 PRESETS = ((-2.0, 0.35, 1.2, 3.6),   # try dragging the 0.35 very slowly
            (2.1, 1.9, 0.5, 2.2),
            (-3.1, 0.2, 1.9, 2.6),
            (1.3, 1.3, 1.3, 3.0))
-POINTS = 14       # 0<n<40   new hops per frame ...... try 30 (fills in faster)
-KEEP = 440        # 0<n<600  spots kept on screen .... try 150 (wispy); each spot is a
-                  #          draw call and ~500/frame is the badge's budget
-SPIN = 0.15       # -1<n<1   cloud rotation speed .... try -0.15 (other way) or 0.6
-ZOOM = 7.0        # 0<n<20   pixels per maths unit ... try 12.0 to fly in close
-DOT = 1.6         # 0<n<6    size of each spot ....... try 3.0 (chunky stars)
-HUE_DRIFT = 0.1   # 0<n<1    colour cycling speed .... 0.6 turns it into a disco
+POINTS = 14       # 0<n<40   new hops/frame: 4 grows slowly, 30 fills quickly
+KEEP = 440        # 0<n<600  remembered spots: 150 wispy, 440 dense; ~500 is budget
+SPIN = 0.15       # -1<n<1   cloud spin, rad/s: -0.15 reverse, 0 fixed, 0.6 fast
+ZOOM = 7.0        # 0<n<20   display px/maths unit: 3 overview, 12 close-up
+DOT = 1.6         # 0<n<6    spot radius, px: 0.7 dust, 3 chunky stars
+HUE_DRIFT = 0.1   # 0<n<1    hue turns/s: 0 fixed colour, 0.6 rapid cycling
+
+# ------------------------------ try this --------------------------------------
+# - nudge the first preset's b from 0.35 toward 1.0: tiny input changes regrow it
+# - compare KEEP 1, 150 and 440: one landing, a wispy history, then a dense cloud
+# - set SPIN to 0.0 and ZOOM to 12.0 for a still close-up of the recurrence
+# - add (1.1, 0.5, 1.0, 2.5) to PRESETS, then press RIGHT to grow that rule
 
 # ------------------------------- the hop -------------------------------------
 
@@ -132,10 +138,3 @@ class Hopalong(app.App):
 
 
 __app_export__ = Hopalong
-
-# ------------------------------ try this --------------------------------------
-# - drag or tap the first preset's 0.35 up towards 1.0 in tiny steps and watch the
-#   creature melt and re-grow a new shape at every stop
-# - set SPIN to 0.0 and ZOOM to 12.0 for a still, close-up portrait
-# - add a preset: put (1.1, 0.5, 1.0, 2.5) at the end of PRESETS, then press
-#   RIGHT until it comes up -- it stays almost entirely on the glass

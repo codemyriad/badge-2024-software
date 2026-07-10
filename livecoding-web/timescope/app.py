@@ -1,5 +1,6 @@
 # timescope (15) -- A multiplication circle. One number slowly changes; the
 # straight chords inside the circle fold into cardioids, flowers and knots.
+# LEARN 15/15: Turn modular arithmetic into geometry, then animate its parameter.
 #
 # HOW IT WORKS
 #   Put N pins around a clock face. For each pin i, draw a line from i to
@@ -17,10 +18,17 @@ from system.patterndisplay.events import PatternDisable, PatternEnable
 from tildagonos import tildagonos
 
 # ------------------------------ tweak me -------------------------------------
-DOTS    = (72, 108, 144)          # pins around the circle; 144 is still badge-kind
-SPEEDS  = (0.0, 0.16, 0.36, 0.72) # multiplier change per second; 0.0 = pause
-RADIUS  = 104.0                   # chord endpoints sit just inside the round crop
-ECHOES  = (0.18, 0.07, 0.0)       # draw older multipliers too: instant motion trail
+# Tuple entries are button choices; edit them to compare deliberately.
+DOTS    = (72, 108, 144)           # pin counts (12..160): 12 clock, 144 fine/slower
+SPEEDS  = (0.0, 0.16, 0.36, 0.72) # multiplier/s (0..1): 0 pause, .16 slow, .72 fast
+RADIUS  = 104.0                    # 20<n<116 endpoint radius, px: 60 inner, 104 rim
+ECHOES  = (0.18, 0.07, 0.0)       # multiplier lags (0..1): (0,) crisp, three = trail
+
+# ------------------------------ try this --------------------------------------
+# - press DOWN to SPEEDS[0], then RIGHT: compare exact 2x, 3x and 4x mappings
+# - set DOTS to (12, 24, 144): clock-sized cases make each wrapped line traceable
+# - set ECHOES to (0.0,), then restore all three: current state versus time trail
+
 TAU     = 6.2831853
 
 
@@ -141,8 +149,3 @@ class Timescope(app.App):
 
 
 __app_export__ = Timescope
-
-# ------------------------------ try this --------------------------------------
-# - press DOWN until speed is zero, then RIGHT one click at a time: 2x, 3x, 4x...
-# - set DOTS to (12, 24, 144): the first two make the "clock face" idea obvious
-# - remove two entries from ECHOES for a clean maths-diagram look

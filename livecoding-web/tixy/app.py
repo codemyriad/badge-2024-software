@@ -1,13 +1,15 @@
 # tixy (1) -- Tixy grid. One tiny formula drives a 16x16 field of dots; the sign
 # picks warm/cool, the magnitude picks size. After tixy.land.
+# LEARN 1/15: Generalise one visible value into a formula over position and time.
 #
-# HOW IT WORKS
-#   Every frame, each dot asks one little formula: "how big should I be?"
-#   The formula gets the time t, the dot's column x and row y, and answers
-#   with a number around -1..1:
+# HOW IT WORKS -- A CONCRETE-TO-GENERAL LADDER
+#   1. One call, waves(0, 0, 0, 0), gives one value for one dot.
+#   2. Inputs x, y and i turn that case into one formula for any dot.
+#   3. The draw() loop asks that formula for GRID * GRID dots.
+#   4. update() changes t, so those same dots vary from frame to frame.
+#   Each answer is signed; magnitudes above 1 are clamped for drawing:
 #       positive -> warm colour      negative -> cool colour
 #       close to 0 -> tiny dot       close to 1 -> big dot
-#   That's the whole machine. Five formulas are included -- write your own.
 #
 # Credits:   tixy.land by Martin Kleppe (@aemkei) -- https://tixy.land
 #
@@ -21,11 +23,18 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider). The
 # "MIN<n<MAX" notes set each slider's range; a/b/c pick items inside a tuple.
-GRID    = 16                  # 4<n<24  dots per side.. 8 = chunky, 24 chugs
-SPACING = 13.0                # 6<n<24  px between dot centres.. bigger = airier
-DOT_MIN = 1.5                 # 0<n<6   radius of the smallest visible dot
-WARM    = (1.0, 0.55, 0.15)   # colour for positive values (amber) -- tap the swatch
-COOL    = (0.2, 0.55, 1.0)    # colour for negative values (sky blue)
+GRID    = 16                  # 4<n<24  dots/side: 4 = 16 dots; 16 = 256; 24 = 576
+SPACING = 13.0                # 6<n<24  px between centres: 9 packed, 18 airy
+DOT_MIN = 1.5                 # 0<n<6   smallest radius, px: 0.5 pinprick, 4 pebble
+WARM    = (1.0, 0.55, 0.15)   # positive RGB (each 0..1): amber; (1, 0, 0) = red
+COOL    = (0.2, 0.55, 1.0)    # negative RGB (each 0..1): sky; (0, 1, 1) = cyan
+
+# ------------------------------ try this --------------------------------------
+# - compare GRID = 4 (16 dots) with 16 (256): one formula and one loop do both
+# - click ripple below, then nudge its 7.5: the formula's centre moves visibly
+# - in waves(), change math.cos to math.sin -- then try math.tan (sharp chaos)
+# - add `def stripes(t, i, x, y): return math.sin(x - t * 3)`, then add it to
+#   the LIVE picker and ORDER: position makes stripes; time makes them travel
 
 # ----------------------------- the formulas ----------------------------------
 # A formula gets (t, i, x, y): t = seconds, x/y = column/row (0..GRID-1),
@@ -42,7 +51,7 @@ def spin(t, i, x, y):
 def ripple(t, i, x, y):
     # rings spreading from a point, like a stone dropped in water
     # (7.5 is the centre of a 16-wide grid -- drag it to move the splash)
-    d = ((x - 7.5) ** 2 + (y - 7.5) ** 2) ** 0.5
+    d = ((x - 7.5) ** 2 + (y - 7.5) ** 2) ** 0.5  # 0<n<15  centre: 0 corner, 7.5 middle
     return math.sin(d * 0.9 - t * 2.2)
 
 def plaid(t, i, x, y):
@@ -51,7 +60,7 @@ def plaid(t, i, x, y):
 
 def bloom(t, i, x, y):
     # a disc that grows and shrinks with a slow heartbeat
-    d = ((x - 7.5) ** 2 + (y - 7.5) ** 2) ** 0.5
+    d = ((x - 7.5) ** 2 + (y - 7.5) ** 2) ** 0.5  # 0<n<15  centre: 0 corner, 7.5 middle
     return 3.2 - d + math.sin(t) * 2.4
 
 # --------------------------- pick the live one -------------------------------
@@ -133,9 +142,3 @@ class Tixy(app.App):
 
 
 __app_export__ = Tixy
-
-# ------------------------------ try this --------------------------------------
-# - click ripple above, then nudge the 7.5 in ripple() (drag or tap): the splash follows
-# - in waves(), change math.cos to math.sin -- then try math.tan (chaos)
-# - add your own formula:  def stripes(t, i, x, y): return math.sin(x - t * 3)
-#   then add a "# LIVE = stripes  #: stripes" line to the picker and click it

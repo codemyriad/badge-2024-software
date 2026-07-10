@@ -32,6 +32,8 @@ const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
 // pulled apart — every number scrubs, both colours get swatches.
 const NEW_TEMPLATE = `# untitled -- a dot on a string. Make it yours.
 #
+# LEARN: Start with one concrete dot, then name and vary each relationship.
+#
 # BUTTONS   CANCEL exits (on a real badge)
 import app
 import math
@@ -40,11 +42,18 @@ from system.eventbus import eventbus
 from system.scheduler.events import RequestForegroundPushEvent
 
 # ------------------------------ tweak me -------------------------------------
-BG     = (0.05, 0.05, 0.10)   # background colour
-INK    = (1.0, 0.75, 0.2)     # dot colour
-SPEED  = 1.0                  # how fast time flows for this app
-SWING  = 80                   # how far the dot swings, px (screen is 240x240)
-SIZE   = 12.0                 # dot radius
+BG      = (0.05, 0.05, 0.10)  # RGB channels 0..1: background colour
+INK     = (1.0, 0.75, 0.2)    # RGB channels 0..1: dot colour
+SPEED   = 1.0                 # 0<n<4    time scale: 0 still, 1 natural, 3 fast
+SWING   = 80                  # 0<n<110  travel from centre, px: 20 tight, 100 wide
+SIZE    = 12.0                # 1<n<40   dot radius, px: 4 speck, 24 planet
+X_RATE  = 1.0                 # 0<n<4    horizontal cycles: 1 is one smooth orbit
+Y_RATE  = 1.3                 # 0<n<4    vertical cycles: 1 circle, 2 figure-eight
+
+# ------------------------------ try this --------------------------------------
+# - compare SIZE 4.0 with 24.0: one named value changes the same dot everywhere
+# - compare SWING 20 with 100: the rule stays the same while its range changes
+# - compare Y_RATE 1.0, 2.0, and 1.618: circle, figure-eight, then a long weave
 
 
 class Mine(app.App):
@@ -68,18 +77,14 @@ class Mine(app.App):
     def draw(self, ctx):
         ctx.save()
         ctx.rgb(BG[0], BG[1], BG[2]).rectangle(-120, -120, 240, 240).fill()
-        x = math.sin(self.t) * SWING
-        y = math.cos(self.t * 1.3) * SWING
+        x = math.sin(self.t * X_RATE) * SWING
+        y = math.cos(self.t * Y_RATE) * SWING
         ctx.rgb(INK[0], INK[1], INK[2])
         ctx.arc(x, y, SIZE, 0, 6.2832, True).fill()
         ctx.restore()
 
 
 __app_export__ = Mine
-
-# ------------------------------ try this --------------------------------------
-# - drag the 1.3 in draw(): 1.0 is a circle, 2.0 a figure-eight, 1.618...?
-# - make it a comet: draw several dots at self.t - i * 0.05, smaller each time
 `;
 
 // A short stable hash so two different share links get two different draft
@@ -322,9 +327,9 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
   function makeCard({ ref, name, meta, title, deletable }) {
     const key = refKey(ref);
     const card = document.createElement("div");
-    card.className = "card";
+    card.className = `card ${ref.kind === "demo" ? "demo-card" : "snippet-card"}`;
     card.dataset.key = key;
-    card.dataset.search = `${name} ${title || ""}`.toLowerCase();
+    card.dataset.search = `${name} ${meta || ""} ${title || ""}`.toLowerCase();
     if (title) card.title = title;
 
     const thumb = document.createElement("div");
@@ -381,11 +386,12 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
     box.textContent = "";
     for (const demo of manifest) {
       const src = srcCache.get(demo.id);
+      const learn = src?.match(/^\s*#\s*LEARN\s+\d+\/\d+\s*:\s*(.+)$/m)?.[1]?.trim();
       box.appendChild(
         makeCard({
           ref: { kind: "demo", id: demo.id },
           name: demo.title,
-          meta: src ? slimKb(src) : "…",
+          meta: learn || demo.blurb || "…",
           title: demo.blurb || demo.id,
           deletable: false,
         })

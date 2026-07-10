@@ -21,6 +21,7 @@
 
 import importlib
 import json
+import math
 import sys
 import traceback
 
@@ -180,6 +181,329 @@ def _carry_state(old, new):
                 pass
 
 
+# --- bounded runtime trace ---------------------------------------------------
+
+# One update + its following draw form a sample. At normal badge cadence this
+# yields at most four messages per second; between samples there is no tracing
+# hook installed at all. The deliberately small caps keep both tracing work and
+# the JSON crossing the Python/JS bridge predictable, even for a large loop.
+_TRACE_INTERVAL_S = 0.25
+_TRACE_MAX_LINES = 64
+_TRACE_MAX_LOCALS = 8
+_TRACE_MAX_LOCAL_SCAN = 24
+_TRACE_MAX_HISTORY = 6
+_TRACE_MAX_LOCAL_SNAPSHOTS = 16
+_TRACE_MAX_STATE = 24
+_TRACE_MAX_STATE_SCAN = 64
+_TRACE_MAX_STRING = 80
+_TRACE_MAX_COLLECTION = 4
+_JSON_SAFE_INT = 1 << 53
+_REAL_MONOTONIC = time.monotonic
+
+
+def _short_string(value):
+    if len(value) <= _TRACE_MAX_STRING:
+        return value
+    return value[: _TRACE_MAX_STRING - 3] + "..."
+
+
+def _compact_scalar(value):
+    """Return (is_scalar, JSON-safe value), without invoking user repr hooks."""
+    kind = type(value)
+    if value is None or kind is bool:
+        return True, value
+    if kind is int:
+        # JavaScript cannot represent larger integers exactly. A string is more
+        # honest than silently rounding the value in JSON.parse(). Do not
+        # stringify an arbitrarily huge integer on the tracing hot path.
+        if -_JSON_SAFE_INT <= value <= _JSON_SAFE_INT:
+            return True, value
+        return True, f"<int {value.bit_length()} bits>"
+    if kind is float:
+        return True, value if math.isfinite(value) else str(value)
+    if kind is str:
+        return True, _short_string(value)
+    return False, None
+
+
+def _compact_value(value, depth=0):
+    """Small JSON-safe view of a local. Only exact builtins are inspected.
+
+    Avoiding repr() and subclass iteration matters here: observing a program
+    must never call arbitrary application code or alter its behaviour.
+    """
+    scalar, compact = _compact_scalar(value)
+    if scalar:
+        return True, compact
+
+    kind = type(value)
+    if kind in (bytes, bytearray):
+        return True, f"<{kind.__name__} {len(value)} bytes>"
+    if depth >= 1:
+        if kind in (list, tuple, dict, set, frozenset):
+            return True, f"<{kind.__name__} {len(value)} items>"
+        return False, None
+
+    if kind in (list, tuple):
+        out = []
+        for item in value[:_TRACE_MAX_COLLECTION]:
+            ok, child = _compact_value(item, depth + 1)
+            out.append(child if ok else f"<{type(item).__name__}>")
+        if len(value) > _TRACE_MAX_COLLECTION:
+            out.append(f"... +{len(value) - _TRACE_MAX_COLLECTION}")
+        return True, out
+
+    if kind is dict:
+        out = {}
+        for i, (key, item) in enumerate(value.items()):
+            if i >= _TRACE_MAX_COLLECTION:
+                break
+            key_ok, short_key = _compact_scalar(key)
+            if not key_ok:
+                short_key = f"<{type(key).__name__}>"
+            child_ok, child = _compact_value(item, depth + 1)
+            out[_short_string(str(short_key))] = (
+                child if child_ok else f"<{type(item).__name__}>"
+            )
+        if len(value) > _TRACE_MAX_COLLECTION:
+            out["..."] = f"+{len(value) - _TRACE_MAX_COLLECTION}"
+        return True, out
+
+    if kind in (set, frozenset):
+        # Set order is intentionally unspecified, but a short preview is still
+        # more useful than a potentially enormous repr.
+        out = []
+        for i, item in enumerate(value):
+            if i >= _TRACE_MAX_COLLECTION:
+                break
+            ok, child = _compact_value(item, depth + 1)
+            out.append(child if ok else f"<{type(item).__name__}>")
+        if len(value) > _TRACE_MAX_COLLECTION:
+            out.append(f"... +{len(value) - _TRACE_MAX_COLLECTION}")
+        return True, out
+
+    return False, None
+
+
+def _local_snapshot(frame):
+    """Return (latest locals, scalar locals, locals_were_truncated)."""
+    latest = {}
+    scalars = {}
+    truncated = False
+    local_values = frame.f_locals
+    scanned = 0
+    stop = False
+    for names in (frame.f_code.co_varnames, frame.f_code.co_freevars):
+        for name in names:
+            if name in ("self", "ctx"):
+                continue
+            scanned += 1
+            if scanned > _TRACE_MAX_LOCAL_SCAN:
+                truncated = True
+                stop = True
+                break
+            if name not in local_values:
+                continue
+            ok, value = _compact_value(local_values[name])
+            if not ok:
+                continue
+            if len(latest) >= _TRACE_MAX_LOCALS:
+                truncated = True
+                stop = True
+                break
+            latest[name] = value
+            scalar, scalar_value = _compact_scalar(local_values[name])
+            if scalar:
+                scalars[name] = scalar_value
+        if stop:
+            break
+    return latest, scalars, truncated
+
+
+def _app_state_snapshot(app_instance):
+    """Scalar app attributes only; direct __dict__ access avoids descriptors."""
+    state = {}
+    truncated = False
+    scanned = 0
+    for name, value in app_instance.__dict__.items():
+        scanned += 1
+        if scanned > _TRACE_MAX_STATE_SCAN:
+            truncated = True
+            break
+        scalar, compact = _compact_scalar(value)
+        if not scalar:
+            continue
+        if len(state) >= _TRACE_MAX_STATE:
+            truncated = True
+            break
+        state[_short_string(name)] = compact
+    return state, truncated
+
+
+class _TraceBatch:
+    def __init__(self, seq):
+        self.seq = seq
+        self.lines = {}
+        self.phases = []
+        self.sample_counts = {}
+        self.truncated = {"lines": False, "locals": False, "history": False,
+                          "state": False}
+
+    def add_phase(self, phase):
+        if phase not in self.phases:
+            self.phases.append(phase)
+
+    def trace(self, frame, event, arg):
+        # sys.settrace invokes this for every Python call made by update/draw.
+        # Returning None for non-live frames prevents line tracing inside the
+        # firmware and renderer; only functions compiled from the user's file
+        # receive the more expensive local trace.
+        if frame.f_code.co_filename != LIVE_FILE:
+            return None
+        try:
+            if event == "line":
+                self._record_line(frame)
+        except BaseException:
+            # Instrumentation is observational. A trace bookkeeping failure
+            # must never become an application failure.
+            self.truncated["locals"] = True
+        return self.trace
+
+    def _record_line(self, frame):
+        line = frame.f_lineno
+        record = self.lines.get(line)
+        if record is None:
+            if len(self.lines) >= _TRACE_MAX_LINES:
+                self.truncated["lines"] = True
+                return
+            record = {"count": 0, "locals": {}, "history": {}}
+            self.lines[line] = record
+
+        record["count"] += 1
+        count = record["count"]
+        snapshots = self.sample_counts.get(line, 0)
+        # Capture the first few loop iterations, then powers of two. Counts are
+        # still exact, while local inspection grows logarithmically rather than
+        # once per pixel/cell in a drawing loop.
+        should_snapshot = count <= _TRACE_MAX_HISTORY or count & (count - 1) == 0
+        if not should_snapshot or snapshots >= _TRACE_MAX_LOCAL_SNAPSHOTS:
+            if snapshots >= _TRACE_MAX_LOCAL_SNAPSHOTS:
+                self.truncated["history"] = True
+            return
+
+        latest, scalars, was_truncated = _local_snapshot(frame)
+        self.sample_counts[line] = snapshots + 1
+        if was_truncated:
+            self.truncated["locals"] = True
+        if latest:
+            record["locals"] = latest
+        for name, value in scalars.items():
+            history = record["history"].setdefault(name, [])
+            if not history or history[-1] != value:
+                history.append(value)
+                if len(history) > _TRACE_MAX_HISTORY:
+                    del history[0]
+                    self.truncated["history"] = True
+
+    def payload(self, app_instance):
+        state, state_truncated = _app_state_snapshot(app_instance)
+        self.truncated["state"] = state_truncated
+        return {
+            "seq": self.seq,
+            "at": int(time.ticks_ms()),
+            "phases": self.phases,
+            "lines": self.lines,
+            "state": state,
+            "truncated": self.truncated,
+        }
+
+
+class _RuntimeTracer:
+    def __init__(self, app_instance):
+        self.app = app_instance
+        self.batch = None
+        self.last_emit = 0.0
+        self.seq = 0
+        self.active = False
+
+    def _due(self):
+        return _REAL_MONOTONIC() - self.last_emit >= _TRACE_INTERVAL_S
+
+    def _begin(self):
+        self.seq += 1
+        self.batch = _TraceBatch(self.seq)
+
+    def _emit(self):
+        batch = self.batch
+        if batch is None:
+            return
+        self.batch = None
+        self.last_emit = _REAL_MONOTONIC()
+        try:
+            chost.runtimeTrace(json.dumps(batch.payload(self.app), separators=(",", ":")))
+        except BaseException:
+            # Losing learning telemetry is preferable to changing app behaviour.
+            pass
+
+    def call(self, phase, fn, *args, **kwargs):
+        # A live method can call another live method. The outer sys.settrace hook
+        # already sees that nested LIVE_FILE frame, so do not replace it.
+        if self.active:
+            return fn(*args, **kwargs)
+
+        if phase == "update":
+            if self.batch is not None:
+                self._emit()  # a previous update was never followed by draw
+            if self._due():
+                self._begin()
+
+        batch = self.batch
+        if batch is None:
+            return fn(*args, **kwargs)
+        batch.add_phase(phase)
+
+        previous_trace = sys.gettrace()
+        try:
+            sys.settrace(batch.trace)
+        except BaseException:
+            self.batch = None
+            return fn(*args, **kwargs)
+
+        self.active = True
+        result = None
+        failed = True
+        try:
+            result = fn(*args, **kwargs)
+            failed = False
+            return result
+        finally:
+            sys.settrace(previous_trace)
+            self.active = False
+            # Normally draw completes the update+draw sample. An update that
+            # explicitly skips drawing, or either method raising, must flush it.
+            if phase == "draw" or result is False or failed:
+                self._emit()
+
+
+def _install_runtime_trace(app_instance):
+    """Wrap an accepted instance. Called only after its hidden probe passes."""
+    runtime = _RuntimeTracer(app_instance)
+    original_update = app_instance.update
+    original_draw = app_instance.draw
+
+    def traced_update(*args, **kwargs):
+        return runtime.call("update", original_update, *args, **kwargs)
+
+    def traced_draw(*args, **kwargs):
+        return runtime.call("draw", original_draw, *args, **kwargs)
+
+    # Direct dictionary writes avoid invoking an application-defined
+    # __setattr__. The base App supplies __dict__, so every accepted badge app
+    # supports these per-instance method closures.
+    app_instance.__dict__["update"] = traced_update
+    app_instance.__dict__["draw"] = traced_draw
+
+
 def _probe(app_instance):
     """Run one hidden update+draw against a throwaway drawlist so runtime
     errors (not just syntax errors) reject a swap BEFORE the old app is
@@ -240,6 +564,9 @@ def swap_app(src, carry=True):
             eventbus.deregister(new)
         return False
 
+    # The probe above deliberately calls the original methods. Instrument only
+    # once the candidate is known-good, before the scheduler can run it.
+    _install_runtime_trace(new)
     if old is not None:
         eventbus.emit(RequestStopAppEvent(app=old))
     eventbus.emit(RequestStartAppEvent(new, foreground=True))

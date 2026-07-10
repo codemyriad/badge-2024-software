@@ -225,6 +225,16 @@ function makeChost(wasm, pyodideFS) {
     appError(json) {
       post({ type: "apperror", ...JSON.parse(json) });
     },
+
+    runtimeTrace(json) {
+      try {
+        const parsed = JSON.parse(json);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+        post({ type: "runtime", ...parsed });
+      } catch (err) {
+        console.warn("invalid runtime trace payload", err);
+      }
+    },
   };
 }
 

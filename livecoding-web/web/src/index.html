@@ -8,32 +8,37 @@
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⬡</text></svg>">
 </head>
-<body>
+<body class="preview-screen">
 
 <header>
   <div class="brand"><span class="brand-hex">⬡</span> <strong>Tildagon</strong> <span class="brand-sub">live editor</span></div>
   <span class="spacer"></span>
-  <button id="btn-info-top" class="info-btn" title="How the live editor works">?</button>
+  <button id="btn-info-top" class="info-btn" title="How the live editor works"
+    aria-label="How the live editor works">?</button>
   <button id="btn-new-top" title="start a fresh snippet">＋ new</button>
 </header>
 
 <main>
-  <nav id="dock" aria-label="editor">
-    <button id="btn-browse" title="browse demos and your snippets" aria-expanded="false">▤</button>
+  <nav id="dock" aria-label="Programs">
+    <button id="btn-browse" title="browse demos and your snippets" aria-label="Browse programs"
+      aria-controls="flyout" aria-expanded="false">▤</button>
     <div class="dock-rule"></div>
     <span class="dock-label">now</span>
-    <div id="now-thumb" class="thumb" title="what the badge is running"></div>
+    <div id="now-thumb" class="thumb" title="what the badge is running" role="img"
+      aria-label="Preview of the running program"></div>
     <div class="dock-rule"></div>
     <div id="dock-tiles"></div>
-    <button id="btn-new-dock" class="dock-new" title="start a fresh snippet">＋</button>
-    <button id="btn-info-dock" class="dock-info" title="How the live editor works">?</button>
+    <button id="btn-new-dock" class="dock-new" title="start a fresh snippet"
+      aria-label="New snippet">＋</button>
+    <button id="btn-info-dock" class="dock-info" title="How the live editor works"
+      aria-label="How the live editor works">?</button>
   </nav>
 
   <div id="stage">
-    <aside id="flyout" hidden>
+    <aside id="flyout" aria-label="Program gallery" hidden>
       <div class="flyout-head">
         <span class="flyout-title">Gallery</span>
-        <button id="btn-flyout-close" title="close the gallery">✕</button>
+        <button id="btn-flyout-close" title="close the gallery" aria-label="Close gallery">✕</button>
       </div>
       <div class="flyout-search">
         <span class="search-glyph">🔍</span>
@@ -52,9 +57,10 @@
       </div>
     </aside>
 
-    <section id="editor-pane">
-      <div id="toolbar">
-        <span id="run-dot" title="the badge is running this code"></span>
+    <section id="editor-pane" aria-label="Source editor">
+      <div id="toolbar" role="group" aria-label="File controls">
+        <span id="run-dot" title="the badge is running this code" role="status"
+          aria-label="The badge is running this code"></span>
         <input id="snip-name" spellcheck="false" autocomplete="off" aria-label="snippet name">
         <span id="dirty-dot" title="unsaved edits (autosaved as a draft)" hidden>●</span>
         <button id="btn-revert" class="tbtn tbtn-text" title="discard edits, back to the saved version" hidden>revert</button>
@@ -63,7 +69,7 @@
         <span id="size-badge"></span>
         <button id="btn-flash" class="tbtn" title="write this program to a hexpansion EEPROM over USB">⚡ flash…</button>
         <details id="lib-menu">
-          <summary title="more">⋯</summary>
+          <summary title="more" aria-label="More file actions">⋯</summary>
           <div class="menu-items">
             <button id="menu-download">download .py</button>
             <button id="menu-fork">duplicate as a new snippet</button>
@@ -73,15 +79,24 @@
           </div>
         </details>
       </div>
+      <div id="learning-map" aria-label="program map" hidden>
+        <span id="learning-concept"></span>
+        <nav id="learning-sections" aria-label="source sections"></nav>
+        <span id="trace-status" title="values sampled from the running program">
+          <span class="trace-pulse"></span> values
+        </span>
+      </div>
       <div id="editor"></div>
     </section>
 
-    <aside id="badge-pane">
+    <aside id="badge-pane" aria-label="Live output">
       <div id="badge-stage">
         <div id="badge">
-          <canvas id="screen" width="240" height="240"></canvas>
+          <canvas id="screen" width="240" height="240" role="img"
+            aria-label="Live 240 by 240 pixel badge screen output"></canvas>
           <div id="screen-boot" hidden></div>
-          <div id="stale-dot" title="the badge is running older code than shown" hidden>●</div>
+          <div id="stale-dot" title="the badge is running older code than shown" role="status"
+            aria-label="The output is showing the last working code" hidden>●</div>
         </div>
       </div>
 
@@ -89,16 +104,25 @@
         arrows / enter / esc press the badge buttons · point at the badge to tilt it
       </div>
 
-      <div id="transport">
-        <button id="btn-pause" title="pause badge time">❚❚</button>
-        <button id="btn-step" title="advance one frame (50 ms)" disabled>⏭</button>
-        <button id="btn-reset" title="restart the app (fresh state)">↺</button>
+      <div id="transport" role="group" aria-label="Preview and time controls">
+        <div id="preview-mode" role="group" aria-label="Preview mode">
+          <button type="button" data-preview="screen" aria-pressed="true">screen</button>
+          <button type="button" data-preview="badge" aria-pressed="false">badge</button>
+        </div>
+        <button id="btn-pause" title="pause badge time" aria-label="Pause badge time"
+          aria-pressed="false">❚❚</button>
+        <button id="btn-step" title="advance one frame (50 ms)"
+          aria-label="Advance one 50 millisecond frame" disabled>⏭</button>
+        <button id="btn-reset" title="restart the app (fresh state)"
+          aria-label="Restart the app with fresh state">↺</button>
         <label id="speed-wrap">
-          <input id="speed" type="range" min="-1" max="0.602" step="0.05" value="0">
+          <span class="sr-only">Animation speed</span>
+          <input id="speed" type="range" min="-1" max="0.602" step="0.05" value="0"
+            aria-label="Animation speed" aria-describedby="speed-label" aria-valuetext="1.0 times">
         </label>
-        <span id="speed-label">1.0×</span>
-        <span class="stat" id="stat-t"></span>
-        <span class="stat" id="stat-fps"></span>
+        <output id="speed-label" for="speed">1.0×</output>
+        <output class="stat" id="stat-t" aria-label="Elapsed badge time"></output>
+        <output class="stat" id="stat-fps" aria-label="Frames per second"></output>
       </div>
 
       <details id="console">
@@ -113,13 +137,15 @@
   <div class="info-head">
     <span class="brand-hex">⬡</span>
     <span id="info-title">How the live editor works</span>
-    <button id="btn-info-close" title="close">✕</button>
+    <button id="btn-info-close" title="close" aria-label="Close help">✕</button>
   </div>
   <div class="info-body">
     <div class="info-row"><span class="info-glyph">⚡</span>
-      <div><b>Edits go live as you type</b> — nothing to run, nothing to reload.</div></div>
+      <div><b>Edits go live and code shows its work</b> — executed lines light up with
+        loop counts, changing locals and app state.</div></div>
     <div class="info-row"><span class="info-glyph">🔢</span>
-      <div><b>Drag any number</b> to change it (tap it on a touchscreen for a slider).
+      <div><b>Drag an underlined, explained number</b> to change it
+        (tap it on a touchscreen for a labelled slider).
         Click a colour swatch <span class="swatch-hint"></span> to open a picker.</div></div>
     <div class="info-row"><span class="info-glyph info-hash">#</span>
       <div>A <code>#&nbsp;0&lt;x&lt;1</code> comment sets a number's slider range.</div></div>

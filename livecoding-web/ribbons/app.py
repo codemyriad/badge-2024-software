@@ -1,5 +1,6 @@
 # ribbons (13) -- Drift lines. Wavy anchor points threaded into smooth spline
 # ribbons; a few phase-shifted copies braid together.
+# LEARN 13/15: Separate control points from rendering, then interpolate smooth curves.
 #
 # HOW IT WORKS
 #   A ribbon is really just a few invisible anchor points spread left to
@@ -21,16 +22,23 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-RIBBONS    = 3      # 1<n<12   ribbons in the braid (RIGHT/LEFT change this too).. try 6
-R_MIN, R_MAX = 2, 6  # 1<a<12  1<b<12  ribbon-count range RIGHT/LEFT walks .. try 1, 9
-ANCHORS    = 7      # 2<n<16   anchor points per ribbon ........ try 4 (angular) or 12
-SWAY       = 70.0   # 0<n<160  how far anchors swing up and down, px ........ try 110.0
-SWAY_SPEED = 0.8    # 0<n<4    speed of the big swing ............... try 2.0 (frantic)
-WOBBLE     = 20.0   # 0<n<80   the slower second wave stacked on top ........ try 45.0
-THICKNESS  = 2.5    # 0<n<12   ribbon stroke width, px ............... try 6.0 (chunky)
-GLOW       = 0.85   # 0<n<1    ribbon opacity, 0..1 .................. try 0.40 (misty)
+RIBBONS    = 3      # 1<n<12   curve count: 1 solo, 3 braid, 6 layered
+R_MIN, R_MAX = 2, 6  # 1<a<12  1<b<12  button limits: 2..6 normal, 1..9 wider
+ANCHORS    = 7      # 2<n<16   control points/curve: 4 broad, 7 smooth, 12 detailed
+SWAY       = 70.0   # 0<n<160  main y amplitude, px: 20 calm, 110 fills glass
+SWAY_SPEED = 0.8    # 0<n<4    main phase, rad/s: 0 frozen, .8 drift, 2 frantic
+WOBBLE     = 20.0   # 0<n<80   second-wave amplitude, px: 0 regular, 45 loose
+THICKNESS  = 2.5    # 0<n<12   stroke width, px: 1 thread, 6 ribbon
+GLOW       = 0.85   # 0<n<1    stroke alpha: .4 misty, .85 bright, 1 opaque
 PALETTE    = ((0.3, 0.8, 1.0), (1.0, 0.4, 0.7), (0.6, 1.0, 0.5),
-              (1.0, 0.8, 0.3), (0.7, 0.5, 1.0))  # sky, pink, mint, gold, lilac
+              (1.0, 0.8, 0.3), (0.7, 0.5, 1.0))  # RGB 0..1; sky/pink/mint/gold/lilac
+
+# ------------------------------ try this --------------------------------------
+# - set WOBBLE to 0.0, then 45.0: one repeating wave versus two-wave drift
+# - compare ANCHORS 4 and 12: a few broad bends versus many local bends
+# - set SWAY to 110.0 and THICKNESS to 6.0: control points travel farther and
+#   the same interpolation turns them into broad ribbons
+# - in anchor_points(), compare neighbour twist 0.1, 0.9 and 3.0: lazy to scribbly
 
 SPAN = 216.0 / max(1, ANCHORS - 1)   # px between anchors -- fills the screen
 
@@ -40,7 +48,7 @@ def anchor_points(t, phase):
     # Where are this ribbon's anchor points right now?
     pts = []
     for i in range(ANCHORS):
-        # 0.9 = how much the wave twists between neighbouring anchors
+        # 0<n<4  0.9 rad/anchor twist: 0.1 lazy, 0.9 waves, 3.0 scribbles
         y = (math.sin(t * SWAY_SPEED + i * 0.9 + phase) * SWAY
              + math.sin(t * 0.35 + i) * WOBBLE)
         # plus a little sideways sway (12 px) so the spacing breathes too
@@ -100,10 +108,3 @@ class Ribbons(app.App):
 
 
 __app_export__ = Ribbons
-
-# ------------------------------ try this --------------------------------------
-# - drag or tap SWAY to 110.0 and THICKNESS to 6.0 -- fat ribbons that fill the badge
-# - set WOBBLE to 0.0 for one clean repeating braid, then ease it back up and
-#   watch the pattern loosen into drift
-# - the 0.9 in anchor_points() is the twist between neighbours: try 0.1 (lazy
-#   arcs) or 3.0 (scribbles)

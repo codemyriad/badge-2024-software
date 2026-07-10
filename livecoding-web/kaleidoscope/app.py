@@ -1,5 +1,6 @@
 # kaleidoscope (6) -- Hex kaleidoscope. One tiny random doodle, stamped and mirrored
 # N times around the centre -- instant snowflake.
+# LEARN 6/15: Build complexity by rotating and mirroring one reusable motif.
 #
 # HOW IT WORKS
 #   A real kaleidoscope holds just ONE pinch of coloured junk -- the mirrors
@@ -19,19 +20,25 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-SYMMETRIES = (6, 8, 12)   # wedge counts RIGHT/LEFT step through . try (3, 5, 7)
-WHIRL      = 0.2          # -1<n<2   spin of the whole flake ....... try 1.0, or -0.4
-HUE_DRIFT  = 0.05         # 0<n<1    colours creep round the rainbow ... rush them: 0.40
-SQUASH     = 0.5          # 0<n<2    dot orbit shape: 1.0 round loop, 0.1 flat pancake
-LINE_W     = 2.0          # 0<n<12   spoke thickness ................... chunky: 6.0
-ORBIT_MIN  = 30           # 0<n<120  closest the big dot orbits ....... try 10
-ORBIT_MAX  = 80           # 0<n<120  furthest the big dot orbits ...... try 118 (wild)
-SPIN_MIN   = 0.6          # 0<n<6    slowest a reroll can spin ........ try 0.1 (lazy)
-SPIN_MAX   = 2.2          # 0<n<6    fastest a reroll can spin ........ try 5.0 (dizzy)
-DOT_MIN    = 6            # 0<n<40   smallest dot a reroll can pick ... try 12
-DOT_MAX    = 16           # 0<n<40   biggest dot a reroll can pick ..... 30, then CONFIRM
-REACH_MIN  = 60           # 0<n<120  shortest spoke a reroll can pick .. try 20
-REACH_MAX  = 105          # 0<n<120  longest spoke a reroll can pick ... 118 kisses the rim
+SYMMETRIES = (6, 8, 12)   # wedge counts (3..24): 3 sparse, 12 lacy; buttons choose
+WHIRL      = 0.2          # -1<n<2   whole-flake spin, rad/s: -0.4 reverse, 1 fast
+HUE_DRIFT  = 0.05         # 0<n<1    hue turns/s: 0 fixed, 0.40 rushing rainbow
+SQUASH     = 0.5          # 0<n<2    orbit y/x ratio: 0.1 flat, 1.0 circle, 2 tall
+LINE_W     = 2.0          # 0<n<12   spoke width, px: 1 hairline, 6 chunky
+ORBIT_MIN  = 30           # 0<n<120  minimum orbit radius, px: 10 central, 60 wide
+ORBIT_MAX  = 80           # 0<n<120  maximum orbit radius, px: 40 tight, 118 rim
+SPIN_MIN   = 0.6          # 0<n<6    minimum motif spin, rad/s: 0.1 lazy, 2 lively
+SPIN_MAX   = 2.2          # 0<n<6    maximum motif spin, rad/s: 1 calm, 5 dizzy
+DOT_MIN    = 6            # 0<n<40   minimum dot radius, px: 2 speck, 12 bead
+DOT_MAX    = 16           # 0<n<40   maximum dot radius, px: 10 neat, 30 bold
+REACH_MIN  = 60           # 0<n<120  minimum spoke length, px: 20 core, 60 half-way
+REACH_MAX  = 105          # 0<n<120  maximum spoke length, px: 80 short, 118 rim
+
+# ------------------------------ try this --------------------------------------
+# - compare SYMMETRIES (3,) and (12,): the same motif becomes sparse or lacy
+# - set WHIRL to -0.4 and SQUASH to 1.0: reverse spin with circular orbits
+# - in motif(), change `line_to(self.reach, 0)` to `line_to(self.reach, 40)`:
+#   one bent spoke is transformed into every zigzag in the star
 
 TAU = 6.28318
 
@@ -128,9 +135,3 @@ class Kaleidoscope(app.App):
 
 
 __app_export__ = Kaleidoscope
-
-# ------------------------------ try this --------------------------------------
-# - drag or tap the 12 in SYMMETRIES up to 24, press RIGHT until it's live: lace doily
-# - set WHIRL to -0.4 and SQUASH to 1.0 -- reverse spin, perfectly round orbits
-# - in motif(), change line_to(self.reach, 0) to line_to(self.reach, 40):
-#   every spoke bends, and the mirrors fold the bends into zigzag stars

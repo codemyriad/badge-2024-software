@@ -1,5 +1,6 @@
 # pipes (11) -- Pipes grower. A head walks a hidden grid laying colourful
 # pipes with random turns, like the classic screensaver. CONFIRM clears.
+# LEARN 11/15: Use constrained randomness and remembered state to grow a path.
 #
 # HOW IT WORKS
 #   The screen hides a grid of little cells. Each step, the pipe's head asks
@@ -22,15 +23,20 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-GRID     = 24     # 4<n<40  cells per side .......... try 12 (with CELL 18: fat pipes)
-CELL     = 9      # 4<n<40  px between cell centres .. the grid step; try 18
-SPEED    = 2      # 0<n<12  cells grown per frame .... try 6 for time-lapse plumbing
-STRAIGHT = 0.7    # 0<n<1   chance to keep straight .. 0.95 long runs, 0.0 scribble
-FULL     = 0.72   # 0<n<1   board fraction that triggers a wipe ....... try 0.98
-PIPE_W   = 5      # 0<n<20  pipe thickness in px ..... try 11 (pairs well with CELL 18)
-HEAD_R   = 4      # 0<n<12  radius of the glowing white head
+GRID     = 24     # 4<n<40  cells/side: 12 coarse, 24 = 576 states, 36 fine/slower
+CELL     = 9      # 4<n<40  centre step, px: 9 with GRID 24 or 18 with GRID 12
+SPEED    = 2      # 0<n<12  growth, cells/frame: 1 traceable, 6 time-lapse
+STRAIGHT = 0.7    # 0<n<1   straight probability/step: 0 turns often, .95 long runs
+FULL     = 0.72   # 0<n<1   occupied fraction before wipe: .4 early, .98 packed
+PIPE_W   = 5      # 0<n<20  stroke width, px: 2 wire, 11 pipe with CELL 18
+HEAD_R   = 4      # 0<n<12  active-head radius, px: 2 bead, 8 bright marker
 PIPE_COLS = ((0.2, 0.9, 1.0), (1.0, 0.5, 0.2), (0.5, 1.0, 0.4),
-             (1.0, 0.3, 0.7), (0.8, 0.8, 0.3), (0.6, 0.5, 1.0))
+             (1.0, 0.3, 0.7), (0.8, 0.8, 0.3), (0.6, 0.5, 1.0))  # RGB 0..1
+
+# ------------------------------ try this --------------------------------------
+# - compare STRAIGHT 0.0 and 0.95: coin-flip scribble versus long runs
+# - set GRID = 12, CELL = 18 and PIPE_W = 11: fewer cells, same 216 px footprint
+# - compare FULL 0.4 and 0.98: early reset versus searching the last free corners
 
 DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))    # right, left, down, up
 
@@ -131,9 +137,3 @@ class Pipes(app.App):
 
 
 __app_export__ = Pipes
-
-# ------------------------------ try this --------------------------------------
-# - drag or tap STRAIGHT to 0.0: the head coin-flips at every cell and scribbles;
-#   at 0.95 it shoots long straight runs and only turns when it must
-# - GRID = 12, CELL = 18, PIPE_W = 11: chunky retro plumbing, same footprint
-# - FULL = 0.98: watch pipes squeeze into the last free corners before the wipe

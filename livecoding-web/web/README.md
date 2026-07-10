@@ -6,16 +6,36 @@ Break the code and the badge keeps running the last working version while the
 error is pinned to the offending line. The fifteen demos in the parent folder
 are just starting points — open one, or start blank.
 
-Direct-manipulation editing: **drag** any number literal to change it, or
-**double-click** it (**tap** on a touchscreen) for a slider; **tap** a colour
-swatch for a picker, **tap** a `#:` pick-one choice to swap it live, **tap** a
-`FLAG = True/False`. A `# MIN<n<MAX` comment on a line sets that number's slider
-range and clamps its drag (with several numbers on a line, `a`/`b`/`c`/… pick
-them by position). Pause badge time and edits re-render the frozen frame.
+Direct-manipulation editing: **drag** an underlined, explained number to change
+it, or **double-click** it (**tap** on a touchscreen) for a labelled slider;
+**tap** a colour swatch for a picker, **tap** a `#:` pick-one choice to swap it
+live, **tap** a `FLAG = True/False`. A `# MIN<n<MAX` comment on a line sets that
+number's slider range and clamps its drag (with several numbers on a line,
+`a`/`b`/`c`/… pick them by position). Unlabelled implementation literals remain
+ordinary code instead of becoming mystery knobs.
 
-Every page is one demo: `/#tixy`, `/#ledring`, … The **▤ browse flyout** (icon
-dock, far left) lists all fifteen — and your own snippets — as cards, each
-with a thumbnail drawn as the **round badge screen**. Demo thumbnails are
+The editor also shows what execution normally hides. About four times per
+second it samples one `update()` + `draw()` frame, marks the source lines that
+ran, shows how many loop iterations reached them, and places bounded local-value
+histories and app state beside the relevant lines. `ctx` arguments carry inline
+parameter names; hovering a value, Python control word, drawing operation, or
+sampled variable explains it in context. Pause badge time to study a frame or
+advance it 50 ms at a time. The output can switch between the physical badge
+and a screen-focused view where the 240×240 result is large enough to inspect.
+
+Completion is badge-aware but not limited to `ctx`: it includes complete,
+runnable drawing calls, names defined or imported in the current program,
+Python built-ins and control vocabulary, `math`, `random`, `imu`, `eventbus`,
+buttons, LEDs, app state/methods, and inferred list/dict/string members.
+
+Every page is one demo: `/#tixy`, `/#ledring`, … The fifteen programs form a
+numbered progression from a single formula and repeated patterns through state,
+input, object collections, local rules, interpolation and modular arithmetic.
+Each program's objective and source sections remain in a compact map above the
+editor, and its first experiments sit directly beside the values they change.
+The **▤ browse flyout** (icon dock, far left) lists all fifteen — and your own
+snippets — as cards, each with a visible learning objective and a thumbnail
+drawn as the **round badge screen**. Demo thumbnails are
 **bundled**: emulator-captured frames committed as `../<name>/preview.png`
 and shipped by `build.sh`. **Your scripts** (snippets and edited demos) are
 captured live in the browser — a frame ~3 s after the script starts, cached
@@ -71,6 +91,7 @@ and wedges the slot on insert; the dialog warns if it sees an older version.
 ```sh
 ./build.sh          # needs bash, curl, tar, python3, node >= 20
 python3 serve.py    # http://localhost:8343/
+npm test            # editor/completion + serial reset tests
 ```
 
 `build.sh` produces `dist/`, a fully static site (~15 MB, ~7 MB over the
@@ -120,7 +141,7 @@ and takes effect immediately.
 | `overlay/` | the three browser fakes + pygame stub (see above) |
 | `src/sim-worker.js` | the worker: WASI shim, Pyodide boot, `chost` bridge |
 | `src/app.js` | the page: dock + flyout + info chrome, badge, transport, watchdog |
-| `src/editor.js` | CodeMirror 6: scrub, colour swatch, pick-one, bool toggle, error pinning |
+| `src/editor.js` | CodeMirror 6: completion, contextual labels, live values/flow, direct controls, errors |
 | `src/store.js` | snippet + draft storage, share-link encode, JSON export/import |
 | `src/library.js` | the gallery cards + snippet toolbar, hash routing, size gauge |
 | `src/previews.js` | thumbnails: bundled demo art, live capture cache, dock tile, pre-gen |

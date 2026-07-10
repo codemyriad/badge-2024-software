@@ -1,5 +1,6 @@
 # tunnel (5) -- Polar tunnel. A stack of concentric rings breathes and drifts
 # until flat circles read as a 3D tunnel you are flying down.
+# LEARN 5/15: Reuse one ring at changing radii and phases to imply depth.
 #
 # HOW IT WORKS
 #   Every frame each ring asks one question: "how bright am I right now?"
@@ -19,12 +20,12 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-RINGS    = 22     # 6<n<40   rings in the stack.. 10 = sparse, 34 = dense
-INNER    = 6.0    # 2<n<24   radius of the smallest ring.. bigger opens the mouth
-RING_GAP = 5.2    # 2<n<10   px from one ring to the next
-BREATH   = 3.0    # -6<n<8   how fast the bright band rolls (negative = inward)
-RIPPLE   = 0.55   # 0<n<2    wave crowding: bigger squeezes more bands in
-WANDER   = 12.0   # 0<n<40   how far the tunnel mouth drifts.. 30 gets seasick
+RINGS    = 22     # 6<n<40   ring count: 10 sparse depth, 34 dense depth
+INNER    = 6.0    # 2<n<24   smallest radius, px: 3 pinhole, 20 open mouth
+RING_GAP = 5.2    # 2<n<10   radius step, px/ring: 3 tight, 8 widely spaced
+BREATH   = 3.0    # -6<n<8   band phase, rad/s: -3 inward, 0 frozen, 3 outward
+RIPPLE   = 0.55   # 0<n<2    phase step, rad/ring: 0.2 broad, 1.4 crowded
+WANDER   = 12.0   # 0<n<40   centre travel, px: 0 straight, 30 seasick
 
 # --------------------------- pick the colours --------------------------------
 # Click a scheme to switch it live (on a real badge, LEFT/RIGHT cycle them).
@@ -35,10 +36,15 @@ TINT = (0.8, 0.85, 1.0)     #: moonlight
 # TINT = (1.0, 0.45, 0.1)   #: fire
 # TINT = (0.2, 0.7, 1.0)    #: ice
 # TINT = (1.0, 0.25, 1.0)   #: magenta
-BOOST = 1.35      # >1 = channels saturate early (brighter, punchier).. try 1.0
+BOOST = 1.35      # 1<n<3  brightness gain: 1.0 faithful tint, 2.0 early saturation
 
 PALETTE = ((0.8, 0.85, 1.0), (1.0, 0.45, 0.1),
-           (0.2, 0.7, 1.0), (1.0, 0.25, 1.0))   # what LEFT/RIGHT cycle
+           (0.2, 0.7, 1.0), (1.0, 0.25, 1.0))   # RGB channels 0..1; button cycle
+
+# ------------------------------ try this --------------------------------------
+# - compare WANDER 0.0 with 30.0: pure breathing rings versus a bent tunnel
+# - compare BREATH 3.0, 0.0 and -3.0: outward, frozen, then inward phase travel
+# - click a TINT scheme, then edit its 0..1 RGB swatch to invent a new light
 
 TAU = 6.28318
 
@@ -105,9 +111,3 @@ class Tunnel(app.App):
 
 
 __app_export__ = Tunnel
-
-# ------------------------------ try this --------------------------------------
-# - set WANDER to 0.0 -- the drift stops and you get pure breathing rings
-# - make BREATH negative (-3.0): the wave rolls inward and the tunnel
-#   swallows you instead of spitting you out
-# - click a scheme above, then click its colour swatch to invent your own tint

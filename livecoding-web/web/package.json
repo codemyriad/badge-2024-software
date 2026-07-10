@@ -3,6 +3,9 @@
   "private": true,
   "description": "A live code editor for the EMF Tildagon badge — MicroPython that redraws as you type, on the real firmware + ctx.wasm under Pyodide. Ships fifteen demos as starting points.",
   "license": "MIT",
+  "scripts": {
+    "test": "node --no-warnings test-editor.mjs && node --no-warnings test-reboot.mjs"
+  },
   "dependencies": {
     "@codemirror/commands": "6.10.4",
     "@codemirror/lang-python": "6.2.1",

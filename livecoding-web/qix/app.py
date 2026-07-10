@@ -1,4 +1,5 @@
 # qix (3) -- Qix tracer. Bouncing points drag fading afterimages behind them.
+# LEARN 3/15: Update motion state, then keep history to make time visible.
 #
 # HOW IT WORKS
 #   A few points fly around, bouncing off the walls of an invisible box.
@@ -22,14 +23,20 @@ from tildagonos import tildagonos
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-TRAIL     = 42                 # 0<n<100   shapes remembered ....... try 12 (crisp) or 80
-BOX       = 106                # 20<n<120  half-width of the bounce box ... squeeze to 60
-SPEED_MIN = 70.0               # 0<n<200   slowest fresh point, pixels per second
-SPEED_MAX = 110.0              # 0<n<400   fastest fresh point ..... try 300.0 (frantic)
-RAINBOW   = 0.15               # 0<n<1     hue turns per second in rainbow mode: try 0.5
-LED_WAVE  = 2.0                # 0<n<10    LED ring wave speed ..... try 6.0 (busy) or 0.5
-EMBER     = (1.0, 0.4, 0.1)    # second palette: glowing coals -- tap the swatch
-ICE       = (0.3, 0.9, 1.0)    # third palette: cold blue
+TRAIL     = 42                 # 0<n<100   remembered frames: 12 crisp, 80 long ribbons
+BOX       = 106                # 20<n<120  bounce half-width, px: 40 knot, 106 full glass
+SPEED_MIN = 70.0               # 0<n<200   slowest new point, px/s: 20 drift, 150 dart
+SPEED_MAX = 110.0              # 0<n<400   fastest new point, px/s: 110 calm, 300 frantic
+RAINBOW   = 0.15               # 0<n<1     hue turns/s: 0 fixed, 0.5 rapid cycling
+LED_WAVE  = 2.0                # 0<n<10    LED phase rate, rad/s: 0 fixed, 6 busy
+EMBER     = (1.0, 0.4, 0.1)    # palette RGB (each 0..1): glowing coals
+ICE       = (0.3, 0.9, 1.0)    # palette RGB (each 0..1): cold blue
+
+# ------------------------------ try this --------------------------------------
+# - compare TRAIL 1, 12 and 80: current state, short history, long history
+# - set SPEED_MAX to 300.0: the same update rule covers more px each second
+# - squeeze BOX from 106 to 40: identical motion folds into a knot at centre
+# - in draw(), change `age * age * 0.9` to `age * 0.9`: compare curved/even fades
 
 
 def hue(h):
@@ -139,8 +146,3 @@ class Qix(app.App):
 
 
 __app_export__ = Qix
-
-# ------------------------------ try this --------------------------------------
-# - drag or tap TRAIL to 80 and SPEED_MAX to 300.0 -- long ribbons whip around the box
-# - squeeze BOX down to 40: the whole dance folds into a knot mid-screen
-# - in draw(), change  age * age * 0.9  to  age * 0.9  for a gentler, even fade

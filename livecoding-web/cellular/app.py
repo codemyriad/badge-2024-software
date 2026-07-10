@@ -1,5 +1,6 @@
 # cellular (12) -- Cellular playground. A wrap-around grid where every cell obeys
 # one tiny neighbour rule: Life, Brian's Brain, or cyclic.
+# LEARN 12/15: Apply one local rule everywhere; a second grid makes updates simultaneous.
 #
 # HOW IT WORKS
 #   The grid is a tiny world: a few times a second every cell looks at its
@@ -22,16 +23,22 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-GRID       = 20                # 4<n<28  cells per side .... try 14; >20 chugs the badge
-CELL       = 10                # 4<n<20  px per cell ....... try 11 to fill the screen
-STEP_EVERY = 3                 # 0<n<16  frames per generation ..... 1 races, 8 crawls
-SEED       = 0.32              # 0<n<1   fraction alive on reseed  lonely 0.1, mobbed 0.6
-GAP        = 0.6               # 0<n<5   grout between cells  0.0 fuses, 3.0 makes beads
-AGE_TINT   = 0.1               # 0<n<1   how fast Life survivors blush red .... try 0.5
-LIFE_YOUNG = (0.2, 1.0, 0.3)   # Life cell, freshly born (green)
-LIFE_OLD   = (1.0, 0.4, 0.3)   # Life cell, old survivor (red blush)
-FIRING     = (0.4, 0.8, 1.0)   # Brian's Brain spark colour (electric blue)
-TIRED      = (0.1, 0.2, 0.4)   # Brian's Brain tired colour (dim)
+GRID       = 20                # 4<n<28  cells/side: 14 = 196, 20 = 400, 26 slower
+CELL       = 10                # 4<n<20  cell pitch, px: 7 compact, 11 fills glass
+STEP_EVERY = 3                 # 0<n<16  frames/generation: 1 races, 3 clear, 8 crawls
+SEED       = 0.32              # 0<n<1   initially alive fraction: .1 lonely, .6 mobbed
+GAP        = 0.6               # 0<n<5   cell grout, px: 0 fused tiles, 3 beads
+AGE_TINT   = 0.1               # 0<n<1   old-colour mix/generation: .02 slow, .5 fast
+LIFE_YOUNG = (0.2, 1.0, 0.3)   # fresh-cell RGB (each 0..1): green
+LIFE_OLD   = (1.0, 0.4, 0.3)   # survivor RGB (each 0..1): red blush
+FIRING     = (0.4, 0.8, 1.0)   # firing RGB (each 0..1): electric blue
+TIRED      = (0.1, 0.2, 0.4)   # refractory RGB (each 0..1): dim blue
+
+# ------------------------------ try this --------------------------------------
+# - compare SEED 0.1 and 0.6, pressing CONFIRM after each: sparse versus crowded
+# - in life(), change `n == 3` to `n in (3, 6)`: one local condition changes all
+# - in brain(), change `== 2` to `== 1`: each lone spark now blooms into a ring
+# - in reseed(), use `random.randrange(4)`, then choose cyclic: four-state storms
 
 OFF = -(GRID - 1) * CELL / 2.0     # leftmost column, so the grid sits centred
 
@@ -146,10 +153,3 @@ class Cellular(app.App):
 
 
 __app_export__ = Cellular
-
-# ------------------------------ try this --------------------------------------
-# - in reseed(), swap `1 if random.random() < SEED else 0` for
-#   `random.randrange(4)`, then press RIGHT until "cyclic": spiral storms
-# - in life(), change `n == 3` to `n in (3, 6)` -- a close cousin of
-#   HighLife: the soup suddenly grows lacy, self-copying structures
-# - in brain(), change `== 2` to `== 1`: every lone spark blooms into a ring

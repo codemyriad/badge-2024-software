@@ -1,5 +1,6 @@
 # starfield (4) -- IMU starfield. Stars fly toward you; tilt the badge to steer the
 # drift, and the LED ring lights the way you lean.
+# LEARN 4/15: Project depth with division, then connect sensor input to motion.
 #
 # HOW IT WORKS
 #   A star is just three numbers: x, y and a depth z that runs from 1 (far
@@ -22,14 +23,20 @@ from tildagonos import tildagonos
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it (double-click, or tap on a phone, for a slider);
 # the "MIN<n<MAX" notes set each slider's range.
-STARS     = 70              # 0<n<200   how many stars ...... try 150 (a blizzard) or 20 (calm)
-FOV       = 90.0            # 20<n<200  camera zoom ......... 40.0 snow globe, 160.0 warp tunnel
-TILT_GAIN = 0.6             # 0<n<3     how hard a lean shoves the field .... try 2.0 (twitchy)
-SMOOTH    = 0.15            # 0<n<1     steering follow-speed. 0.02 oil tanker, 0.5 instant
-GROW      = 3.0             # 0<n<12    how fat a star gets as it flies past ....... try 8.0
-BLUE_TINT = 0.15            # 0<n<1     icy blue on bright stars. 0.0 pure white, 0.6 deep space
-WARP      = 0.65            # 0<n<3     starting warp speed .. 2.0 = hyperspace
-STAR      = (1.0, 1.0, 1.0) # star tint (r,g,b) .. try (1.0, 0.9, 0.7) for warm
+STARS     = 70              # 0<n<200   point count: 20 calm, 70 field, 150 blizzard
+FOV       = 90.0            # 20<n<200  projection scale, px: 40 globe, 160 tunnel
+TILT_GAIN = 0.6             # 0<n<3     steering gain: 0 ignores tilt, 2 twitchy
+SMOOTH    = 0.15            # 0<n<1     input mixed/frame: 0.02 glides, 0.5 responds fast
+GROW      = 3.0             # 0<n<12    near-star radius gain, px: 1 dust, 8 streaky
+BLUE_TINT = 0.15            # 0<n<1     blue brightness mix: 0 white, 0.6 deep blue
+WARP      = 0.65            # 0<n<3     starting depth/s: 0 stopped, 2 hyperspace
+STAR      = (1.0, 1.0, 1.0) # tint RGB (each 0..1): white; (1, .9, .7) warm
+
+# ------------------------------ try this --------------------------------------
+# - compare FOV 40.0 and 160.0: the same x/z projection huddles or spreads
+# - set SMOOTH to 0.02 and tilt: steering keeps gliding after you level out
+# - in fly(), change `self.warp * dt` to `self.warp * dt * (2.0 - star[2])`:
+#   constant depth speed becomes acceleration as a star approaches
 
 
 def read_tilt():
@@ -135,11 +142,3 @@ class Starfield(app.App):
 
 
 __app_export__ = Starfield
-
-# ------------------------------ try this --------------------------------------
-# - drag or tap FOV down to 40.0: the field huddles into a snow globe; now push it
-#   past 150.0 and you are staring down a warp tunnel
-# - set SMOOTH to 0.02 and tilt: the steering keeps gliding long after you
-#   level out, like a ship slow to answer the helm
-# - in fly(), change  self.warp * dt  to  self.warp * dt * (2.0 - star[2]):
-#   stars now accelerate as they get close, a proper hyperspace jump

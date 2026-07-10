@@ -10,7 +10,10 @@ import {
   createEditor,
   showRuntimeError,
   clearRuntimeError,
+  updateRuntimeTrace,
+  clearRuntimeTrace,
   replaceDoc,
+  scrollToLine,
 } from "./editor.js";
 import { initLibrary } from "./library.js";
 import { initFlash } from "./flash.js";
@@ -19,6 +22,7 @@ import * as previews from "./previews.js";
 
 const $ = (sel) => document.querySelector(sel);
 const narrow = () => matchMedia("(max-width: 900px)").matches;
+const PREVIEW_MODE_KEY = "tlp.preview-mode.v1";
 
 // --- badge geometry (fractions of the 733x733 sim badge photo) -------------
 const LED_POS = [
@@ -78,20 +82,34 @@ function buildBadge() {
 
   for (let i = 0; i < BUTTONS.length; i++) {
     const b = BUTTONS[i];
-    const el = document.createElement("div");
+    const el = document.createElement("button");
+    el.type = "button";
     el.className = "btn-hotspot";
     el.style.left = pct(b.pos[0]);
     el.style.top = pct(b.pos[1]);
     el.title = `${b.label} · ${b.hint} (${b.key})`;
-    el.innerHTML = `<span>${b.label}</span>`;
+    el.setAttribute("aria-label", `Badge button ${b.label}: ${b.hint} (${b.key})`);
+    const label = document.createElement("span");
+    label.textContent = b.label;
+    label.setAttribute("aria-hidden", "true");
+    el.appendChild(label);
     el.addEventListener("pointerdown", (ev) => {
       ev.preventDefault();
+      el.focus({ preventScroll: true });
       el.setPointerCapture(ev.pointerId);
       setButton(i, true);
     });
     const release = () => setButton(i, false);
     el.addEventListener("pointerup", release);
     el.addEventListener("pointercancel", release);
+    el.addEventListener("blur", release);
+    // Native buttons turn Enter/Space and assistive-tech activation into a
+    // click. A short pulse matches a physical press without trapping the bit.
+    el.addEventListener("click", (ev) => {
+      if (ev.detail !== 0) return; // pointer presses are handled above
+      setButton(i, true);
+      setTimeout(() => setButton(i, false), 100);
+    });
     badge.appendChild(el);
     b.el = el;
   }
@@ -197,6 +215,8 @@ function bootStatus(text, isError = false) {
 function spawnWorker(src) {
   workerReady = false;
   pongPending = false;
+  if (editor) clearRuntimeTrace(editor);
+  setTraceStatus("waiting");
   if (worker) {
     worker.onmessage = null; // a dead worker's queued messages must not land
     worker.terminate();
@@ -268,6 +288,20 @@ function onWorkerMessage(msg) {
         }
       } else if (!msg.ok) {
         setStale(true);
+      }
+      break;
+    }
+    case "runtime": {
+      // A rejected edit leaves the previous app running. Its telemetry belongs
+      // to different source positions, so never pin those values onto the text
+      // currently being edited.
+      if (
+        editor &&
+        !isStale &&
+        lastGoodSrc === editor.state.doc.toString()
+      ) {
+        updateRuntimeTrace(editor, msg);
+        setTraceStatus("live");
       }
       break;
     }
@@ -363,6 +397,27 @@ function setStale(stale) {
   dot.title = stale
     ? "the badge is running the last working code, not this edit"
     : "the badge is running this code";
+  dot.setAttribute("aria-label", stale
+    ? "The badge is running the last working code, not this edit"
+    : "The badge is running this code");
+  if (stale && editor) {
+    clearRuntimeTrace(editor);
+    setTraceStatus("stale");
+  } else if (!stale) {
+    setTraceStatus("waiting");
+  }
+}
+
+function setTraceStatus(status) {
+  const el = $("#trace-status");
+  if (!el) return;
+  el.classList.toggle("live", status === "live");
+  el.classList.toggle("stale", status === "stale");
+  el.title = status === "live"
+    ? "values sampled from the running program"
+    : status === "stale"
+      ? "values hidden because the output is running older code"
+      : "waiting for the next sampled frame";
 }
 
 // ---------------------------------------------------------------------------
@@ -382,14 +437,52 @@ function logConsole(text, stream) {
 }
 
 // ---------------------------------------------------------------------------
-// Transport (pause / step / reset / speed)
+// Preview mode + transport (pause / step / reset / speed)
 // ---------------------------------------------------------------------------
-function bindTransport() {
+function readPreviewMode() {
+  try {
+    return localStorage.getItem(PREVIEW_MODE_KEY) === "badge" ? "badge" : "screen";
+  } catch {
+    return "screen";
+  }
+}
+
+function setPreviewMode(mode, { persist = true, float = null } = {}) {
+  const next = mode === "badge" ? "badge" : "screen";
+  document.body.classList.toggle("preview-screen", next === "screen");
+  document.body.classList.toggle("preview-badge", next === "badge");
+  for (const button of document.querySelectorAll("#preview-mode [data-preview]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.preview === next));
+  }
+  $("#badge-pane").setAttribute(
+    "aria-label",
+    next === "screen" ? "Live screen output" : "Live badge hardware output"
+  );
+  $("#badge-hint").textContent = next === "screen"
+    ? "live 240 x 240 screen output"
+    : "arrows / enter / esc press the badge buttons · point at the badge to tilt it";
+  if (persist) {
+    try {
+      localStorage.setItem(PREVIEW_MODE_KEY, next);
+    } catch {}
+  }
+  requestAnimationFrame(() => float?.reflow());
+}
+
+function bindTransport(float) {
+  for (const button of document.querySelectorAll("#preview-mode [data-preview]")) {
+    button.addEventListener("click", () => {
+      setPreviewMode(button.dataset.preview, { float });
+    });
+  }
+
   const pauseBtn = $("#btn-pause");
   pauseBtn.addEventListener("click", () => {
     paused = !paused;
     pauseBtn.textContent = paused ? "▶" : "❚❚";
     pauseBtn.title = paused ? "resume badge time" : "pause badge time";
+    pauseBtn.setAttribute("aria-label", paused ? "Resume badge time" : "Pause badge time");
+    pauseBtn.setAttribute("aria-pressed", String(paused));
     send({ type: "clock", paused });
     $("#btn-step").disabled = !paused;
   });
@@ -406,13 +499,16 @@ function bindTransport() {
     const pct = ((parseFloat(speed.value) - min) / (max - min)) * 100;
     speed.style.background =
       `linear-gradient(to right, var(--accent) 0 ${pct}%, #2a2a2a ${pct}% 100%)`;
+    const s = Math.pow(10, parseFloat(speed.value));
+    const display = s.toFixed(s < 1 ? 2 : 1);
+    $("#speed-label").textContent = `${display}×`;
+    speed.setAttribute("aria-valuetext", `${display} times`);
+    return s;
   };
   paintSpeed();
   speed.addEventListener("input", () => {
-    paintSpeed();
-    const s = Math.pow(10, parseFloat(speed.value));
+    const s = paintSpeed();
     currentSpeed = s;
-    $("#speed-label").textContent = `${s.toFixed(s < 1 ? 2 : 1)}×`;
     send({ type: "clock", speed: s });
   });
 }
@@ -468,26 +564,49 @@ function bindChrome({ newSnippet }) {
   }
 }
 
+function renderLearningMap({ concept = "", sections = [] } = {}) {
+  const map = $("#learning-map");
+  const conceptEl = $("#learning-concept");
+  const nav = $("#learning-sections");
+  conceptEl.textContent = concept;
+  conceptEl.title = concept;
+  conceptEl.hidden = !concept;
+  nav.replaceChildren();
+  for (const section of sections) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = section.label;
+    button.title = `go to ${section.label}`;
+    button.addEventListener("click", () => scrollToLine(editor, section.line));
+    nav.appendChild(button);
+  }
+  map.hidden = !concept && sections.length === 0;
+}
+
 // ---------------------------------------------------------------------------
 // Wire-up
 // ---------------------------------------------------------------------------
 async function main() {
   buildBadge();
   bindKeyboard();
-  bindTransport();
+  setPreviewMode(readPreviewMode(), { persist: false });
   const float = initFloat();
+  bindTransport(float);
   previews.registerNow($("#now-thumb"));
   bindChrome({ newSnippet: () => library?.switchTo({ kind: "new" }) });
 
   editor = createEditor({
     parent: $("#editor"),
     doc: "",
+    onStructure: renderLearningMap,
     onChange: (src) => {
       library?.onCodeChanged(src);
+      setTraceStatus("waiting");
       if (!src.trim()) return;
       requestSwap(src);
     },
   });
+  $("#editor .cm-content")?.setAttribute("aria-label", "Python source code");
 
   spawnWorker();
   startWatchdog();
@@ -549,6 +668,7 @@ async function main() {
     isReady: () => workerReady,
     lastGood: () => lastGoodSrc,
     setFlyout,
+    setPreviewMode: (mode) => setPreviewMode(mode, { float }),
   };
 }
 
