@@ -1,13 +1,16 @@
-# timescope (15) -- A multiplication circle. One number slowly changes; the
-# straight chords inside the circle fold into cardioids, flowers and knots.
+# timescope (15) -- Multiplication circle. As one number slowly changes,
+# straight chords fold themselves into cardioids, flowers and delicate knots.
 #
 # HOW IT WORKS
-#   Put N pins around a clock face. For each pin i, draw a line from i to
-#   i * MULTIPLIER, wrapping around when it passes N. When MULTIPLIER is 2,
-#   this is the 2-times table; 3 is the 3-times table. Sliding between them
-#   makes the familiar maths shape-bend into something that feels alive.
+#   Place N pins around a clock face. From each pin i, draw a line to
+#   i * MULTIPLIER, wrapping around whenever the result passes N. A multiplier
+#   of 2 draws the 2-times table; 3 draws the 3-times table. Let the multiplier
+#   drift between whole numbers and the tidy diagram begins to bloom and bend.
 #
-# BUTTONS   LEFT/RIGHT jump table - UP/DOWN speed - CONFIRM dot count - CANCEL exits
+# See also:  multiplication circles --
+#            https://en.wikipedia.org/wiki/Cardioid#Cardioid_as_envelope_of_a_pencil_of_lines
+#
+# BUTTONS   LEFT/RIGHT table - DOWN/UP speed - CONFIRM pin count - CANCEL exits
 import app
 import math
 from events.input import Buttons, BUTTON_TYPES
@@ -17,15 +20,17 @@ from system.patterndisplay.events import PatternDisable, PatternEnable
 from tildagonos import tildagonos
 
 # ------------------------------ tweak me -------------------------------------
-DOTS    = (72, 108, 144)          # pins around the circle; 144 is still badge-kind
-SPEEDS  = (0.0, 0.16, 0.36, 0.72) # multiplier change per second; 0.0 = pause
-RADIUS  = 104.0                   # chord endpoints sit just inside the round crop
-ECHOES  = (0.18, 0.07, 0.0)       # draw older multipliers too: instant motion trail
+# Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
+# A "MIN<n<MAX" note sets the slider's range.
+DOTS    = (72, 108, 144)          # pins around the circle; 144 is still badge-friendly
+SPEEDS  = (0.0, 0.16, 0.36, 0.72) # multiplier change per second; 0.0 pauses
+RADIUS  = 104.0                   # keeps chord endpoints inside the round crop
+ECHOES  = (0.18, 0.07, 0.0)       # older multipliers become an instant motion trail
 TAU     = 6.2831853
 
 
 def hue(h):
-    # 0..1 around the colour wheel: red -> yellow -> green -> blue -> red
+    # Travel from 0 to 1 around the colour wheel, then wrap back to red.
     h = (h % 1.0) * 6.0
     i = int(h)
     f = h - i
@@ -39,22 +44,22 @@ def point(turns, radius=RADIUS):
 
 
 class Timescope(app.App):
-    """Animate a times-table circle and mirror it on the 12 LEDs."""
+    """Animate a times-table circle and echo its colours on the 12 LEDs."""
 
     def __init__(self, config=None):
         super().__init__()
         self.button_states = Buttons(self)
         self.fg = False
-        self.t = 0.0              # added to the multiplier
-        self.shift = 0.0          # button jumps between exact integer tables
+        self.t = 0.0              # The drifting part of the multiplier.
+        self.shift = 0.0          # Button-controlled jumps between whole tables.
         self.dot_mode = 1         # DOTS[1] = 108
-        self.speed_mode = 1       # SPEEDS[1] = slow drift
+        self.speed_mode = 1       # SPEEDS[1] gives a slow drift.
         self.rebuild()
 
     def rebuild(self):
         n = DOTS[self.dot_mode]
         self.pins = [point(i / n) for i in range(n)]
-        self.dot_step = max(1, n // 72)  # draw at most 72 little rim dots
+        self.dot_step = max(1, n // 72)  # Thin the rim dots as pin counts rise.
 
     def multiplier(self):
         return 2.0 + self.shift + self.t
@@ -62,23 +67,23 @@ class Timescope(app.App):
     def update(self, delta):
         if not self.fg:
             eventbus.emit(RequestForegroundPushEvent(self))
-            eventbus.emit(PatternDisable())      # borrow the LED ring
+            eventbus.emit(PatternDisable())      # Borrow the LED ring.
             self.fg = True
 
         b = self.button_states
         if b.get(BUTTON_TYPES["CANCEL"]):
             b.clear()
-            eventbus.emit(PatternEnable())       # hand the ring back
+            eventbus.emit(PatternEnable())       # Hand the ring back.
             self.minimise()
             return False
 
         if b.get(BUTTON_TYPES["RIGHT"]):
             b.clear()
-            self.shift += 1.0                    # next exact times table
+            self.shift += 1.0                    # Next exact times table.
             self.t = 0.0
         if b.get(BUTTON_TYPES["LEFT"]):
             b.clear()
-            self.shift -= 1.0                    # previous exact times table
+            self.shift -= 1.0                    # Previous exact times table.
             self.t = 0.0
         if b.get(BUTTON_TYPES["UP"]):
             b.clear()
@@ -143,6 +148,8 @@ class Timescope(app.App):
 __app_export__ = Timescope
 
 # ------------------------------ try this --------------------------------------
-# - press DOWN until speed is zero, then RIGHT one click at a time: 2x, 3x, 4x...
-# - set DOTS to (12, 24, 144): the first two make the "clock face" idea obvious
-# - remove two entries from ECHOES for a clean maths-diagram look
+# - Press DOWN until the motion pauses, then tap RIGHT for 3x, 4x, 5x... Each
+#   whole table has a character of its own.
+# - Set DOTS to (12, 24, 144). The first two make the clock-face idea wonderfully
+#   clear before the final one fills in all the detail.
+# - Set ECHOES = (0.0,) for the crisp look of a maths diagram.

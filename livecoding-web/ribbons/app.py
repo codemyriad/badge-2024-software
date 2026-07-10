@@ -1,17 +1,17 @@
-# ribbons (13) -- Drift lines. Wavy anchor points threaded into smooth spline
-# ribbons; a few phase-shifted copies braid together.
+# ribbons (13) -- Drifting ribbons. Wavy anchor points are threaded into smooth
+# curves, then phase-shifted copies weave themselves into a living braid.
 #
 # HOW IT WORKS
-#   A ribbon is really just a few invisible anchor points spread left to
-#   right. Every frame each anchor rides two sine waves added together --
-#   one big slow swing plus a gentler wobble -- so it drifts like seaweed.
-#   Then a smooth curve is threaded through them: quad_to bends TOWARD each
-#   anchor and glides through the midpoint beyond it, the classic trick for
-#   a spline with no kinks. Copies with the wave shifted along braid together.
+#   Each ribbon begins as a row of invisible anchor points spread from left
+#   to right. Every frame, each anchor rides two sine waves: one broad, slow
+#   swing and one gentler wobble. The result drifts like seaweed in a current.
+#   quad_to then aims the curve at each anchor and carries it through the next
+#   midpoint -- a classic shortcut for drawing a smooth, kink-free spline.
+#   Give each copy a different wave phase and the ribbons braid together.
 #
-# See also:  in the spirit of the old "Mystify" screensaver -- https://en.wikipedia.org/wiki/Mystify
+# See also:  the old "Mystify" screensaver -- https://en.wikipedia.org/wiki/Mystify
 #
-# BUTTONS   RIGHT/LEFT change how many ribbons braid - CANCEL exits
+# BUTTONS   LEFT/RIGHT previous/next ribbon count - CANCEL exits
 import app
 import math
 from events.input import Buttons, BUTTON_TYPES
@@ -19,20 +19,20 @@ from system.eventbus import eventbus
 from system.scheduler.events import RequestForegroundPushEvent
 
 # ------------------------------ tweak me -------------------------------------
-# Drag a number to change it (double-click, or tap on a phone, for a slider);
-# the "MIN<n<MAX" notes set each slider's range.
-RIBBONS    = 3      # 1<n<12   ribbons in the braid (RIGHT/LEFT change this too).. try 6
-R_MIN, R_MAX = 2, 6  # 1<a<12  1<b<12  ribbon-count range RIGHT/LEFT walks .. try 1, 9
-ANCHORS    = 7      # 2<n<16   anchor points per ribbon ........ try 4 (angular) or 12
-SWAY       = 70.0   # 0<n<160  how far anchors swing up and down, px ........ try 110.0
-SWAY_SPEED = 0.8    # 0<n<4    speed of the big swing ............... try 2.0 (frantic)
-WOBBLE     = 20.0   # 0<n<80   the slower second wave stacked on top ........ try 45.0
-THICKNESS  = 2.5    # 0<n<12   ribbon stroke width, px ............... try 6.0 (chunky)
-GLOW       = 0.85   # 0<n<1    ribbon opacity, 0..1 .................. try 0.40 (misty)
+# Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
+# A "MIN<n<MAX" note sets the slider's range.
+RIBBONS    = 3      # starting count, wrapped into the button limits; try 6 1<n<12
+R_MIN, R_MAX = 2, 6  # button limits; either order works; try 1, 9 1<a<12 1<b<12
+ANCHORS    = 7      # anchor points per ribbon; try 4 (angular) or 12 2<n<16
+SWAY       = 70.0   # vertical swing in px; try 110.0 0<n<160
+SWAY_SPEED = 0.8    # speed of the broad swing; try 2.0 (frantic) 0<n<4
+WOBBLE     = 20.0   # size of the gentler second wave; try 45.0 0<n<80
+THICKNESS  = 2.5    # ribbon width in px; try 6.0 (chunky) 0<n<12
+GLOW       = 0.85   # ribbon opacity; try 0.40 (misty) 0<n<1
 PALETTE    = ((0.3, 0.8, 1.0), (1.0, 0.4, 0.7), (0.6, 1.0, 0.5),
               (1.0, 0.8, 0.3), (0.7, 0.5, 1.0))  # sky, pink, mint, gold, lilac
 
-SPAN = 216.0 / max(1, ANCHORS - 1)   # px between anchors -- fills the screen
+SPAN = 216.0 / max(1, ANCHORS - 1)   # spacing that carries anchors across the screen
 
 # ------------------------------ the drift ------------------------------------
 
@@ -43,19 +43,19 @@ def anchor_points(t, phase):
         # 0.9 = how much the wave twists between neighbouring anchors
         y = (math.sin(t * SWAY_SPEED + i * 0.9 + phase) * SWAY
              + math.sin(t * 0.35 + i) * WOBBLE)
-        # plus a little sideways sway (12 px) so the spacing breathes too
+        # Add a 12 px sideways sway so the spacing seems to breathe as well.
         x = -108 + i * SPAN + math.cos(t * 0.5 + i * 1.3 + phase) * 12
         pts.append((x, y))
     return pts
 
 
 class Ribbons(app.App):
-    """Keep time, listen to buttons, drift the anchors, thread the ribbons."""
+    """Drift the anchors and thread a smooth ribbon through each set."""
 
     def __init__(self, config=None):
         super().__init__()
         self.button_states = Buttons(self)
-        self.fg = False    # have we taken the screen yet?
+        self.fg = False    # Have we taken the screen yet?
         self.t = 0.0       # seconds since start
         self.shift = 0     # how far the buttons have walked from RIBBONS
 
@@ -71,26 +71,27 @@ class Ribbons(app.App):
             return False
         if b.get(BUTTON_TYPES["RIGHT"]):
             b.clear()
-            self.shift += 2    # striding by 2 still visits every count 2..6
+            self.shift += 1
         if b.get(BUTTON_TYPES["LEFT"]):
             b.clear()
-            self.shift -= 2
+            self.shift -= 1
         return True
 
     def draw(self, ctx):
         ctx.save()
         ctx.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
-        # the button offset wraps so the braid always has R_MIN..R_MAX ribbons
-        count = R_MIN + (RIBBONS - R_MIN + self.shift) % (R_MAX - R_MIN + 1)
+        # Wrap the button offset between the two limits, whichever comes first.
+        lo, hi = min(R_MIN, R_MAX), max(R_MIN, R_MAX)
+        count = lo + (RIBBONS - lo + self.shift) % (hi - lo + 1)
         ctx.line_width = THICKNESS
         for r in range(count):
-            phase = r * (6.28318 / count)   # spread the copies round the wave
+            phase = r * (6.28318 / count)   # Spread copies evenly around the wave.
             pts = anchor_points(self.t, phase)
             colour = PALETTE[r % len(PALETTE)]
             ctx.rgba(colour[0], colour[1], colour[2], GLOW)
             ctx.move_to(pts[0][0], pts[0][1])
             for i in range(1, ANCHORS - 1):
-                # bend toward this anchor, glide through the next midpoint
+                # Bend toward this anchor, then glide through the next midpoint.
                 mid_x = (pts[i][0] + pts[i + 1][0]) / 2.0
                 mid_y = (pts[i][1] + pts[i + 1][1]) / 2.0
                 ctx.quad_to(pts[i][0], pts[i][1], mid_x, mid_y)
@@ -102,8 +103,8 @@ class Ribbons(app.App):
 __app_export__ = Ribbons
 
 # ------------------------------ try this --------------------------------------
-# - drag or tap SWAY to 110.0 and THICKNESS to 6.0 -- fat ribbons that fill the badge
-# - set WOBBLE to 0.0 for one clean repeating braid, then ease it back up and
-#   watch the pattern loosen into drift
-# - the 0.9 in anchor_points() is the twist between neighbours: try 0.1 (lazy
-#   arcs) or 3.0 (scribbles)
+# - Push SWAY to 110.0 and THICKNESS to 6.0 for bold ribbons that fill the badge.
+# - Set WOBBLE to 0.0 for one clean, repeating braid. Ease it back up and watch
+#   the pattern loosen into a lazy drift.
+# - The 0.9 in anchor_points() controls the twist between neighbours. Try 0.1
+#   for long, lazy arcs or 3.0 for cheerful scribbles.

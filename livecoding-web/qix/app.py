@@ -1,15 +1,15 @@
-# qix (3) -- Qix tracer. Bouncing points drag fading afterimages behind them.
+# qix (3) -- Qix tracer. Bouncing points weave bright, fading afterimages.
 #
 # HOW IT WORKS
-#   A few points fly around, bouncing off the walls of an invisible box.
-#   Every frame we join them into one closed shape and remember it, then
-#   draw the last TRAIL shapes oldest first -- old ones faint and thin,
-#   new ones bright and thick. No blur trick: the trail is just yesterday's
-#   shapes politely fading away. The 12 LED ring breathes the head colour.
+#   A handful of points fly around inside an invisible box, bouncing off its
+#   walls. Every frame, we join them into a closed shape and save a copy. The
+#   latest TRAIL copies are drawn from oldest to newest: early ones faint and
+#   fine, recent ones bright and bold. There is no blur trick, just old shapes
+#   politely fading away. The ring of 12 LEDs breathes in the current colour.
 #
 # See also:  Qix, the 1981 Taito arcade game -- https://en.wikipedia.org/wiki/Qix
 #
-# BUTTONS   CONFIRM add a point (2->3->4) - RIGHT/LEFT palette - CANCEL exits
+# BUTTONS   LEFT/RIGHT previous/next palette - CONFIRM cycles 2->3->4 points - CANCEL exits
 import app
 import math
 import random
@@ -20,20 +20,21 @@ from system.patterndisplay.events import PatternDisable, PatternEnable
 from tildagonos import tildagonos
 
 # ------------------------------ tweak me -------------------------------------
-# Drag a number to change it (double-click, or tap on a phone, for a slider);
-# the "MIN<n<MAX" notes set each slider's range.
-TRAIL     = 42                 # 0<n<100   shapes remembered ....... try 12 (crisp) or 80
-BOX       = 106                # 20<n<120  half-width of the bounce box ... squeeze to 60
-SPEED_MIN = 70.0               # 0<n<200   slowest fresh point, pixels per second
-SPEED_MAX = 110.0              # 0<n<400   fastest fresh point ..... try 300.0 (frantic)
-RAINBOW   = 0.15               # 0<n<1     hue turns per second in rainbow mode: try 0.5
-LED_WAVE  = 2.0                # 0<n<10    LED ring wave speed ..... try 6.0 (busy) or 0.5
+# Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
+# A "MIN<n<MAX" note sets the slider's range.
+TRAIL     = 42                 # shapes remembered; try 12 for crisp or 80 for flowing 0<n<100
+BOX       = 106                # bounce-box half-width in px; try 60 for a knot 20<n<120
+SPEED_MIN = 70.0               # slowest new point in px/s; try 30.0 to drift 0<n<200
+SPEED_MAX = 110.0              # fastest new point in px/s; try 300.0 for frantic motion 0<n<400
+RAINBOW   = 0.15               # hue turns per second; try 0.5 for faster rainbows 0<n<1
+LED_WAVE  = 2.0                # LED wave speed; try 6.0 for busy or 0.5 for gentle 0<n<10
 EMBER     = (1.0, 0.4, 0.1)    # second palette: glowing coals -- tap the swatch
 ICE       = (0.3, 0.9, 1.0)    # third palette: cold blue
 
 
 def hue(h):
-    # walk the colour wheel: 0..1 goes red -> yellow -> green -> blue -> red
+    # Walk six equal segments of the colour wheel:
+    # red -> yellow -> green -> cyan -> blue -> magenta -> red.
     h = (h - int(h)) * 6.0     # which of the six rainbow segments we are in
     i = int(h)
     f = h - i                  # how far into that segment, 0..1
@@ -42,19 +43,19 @@ def hue(h):
 
 
 class Qix(app.App):
-    """Move the points, remember their shape, draw the memories fading."""
+    """Bounce a handful of points and let their connected shapes fade away."""
 
     def __init__(self, config=None):
         super().__init__()
         self.button_states = Buttons(self)
-        self.fg = False          # have we taken the screen and LEDs yet?
-        self.t = 0.0             # seconds since start
-        self.npts = 3            # how many points are bouncing (2..4)
+        self.fg = False          # Have we taken the screen and LEDs yet?
+        self.t = 0.0             # Seconds since launch.
+        self.npts = 3            # Number of bouncing points (2..4).
         self.palette = 0         # 0 rainbow, 1 ember, 2 ice
         self.respawn()
 
     def respawn(self):
-        # throw self.npts fresh points into the box, each flying its own way
+        # Toss self.npts fresh points into the box, each flying its own way.
         self.pts = []
         for _ in range(self.npts):
             ang = random.uniform(0, 6.28)
@@ -62,19 +63,19 @@ class Qix(app.App):
             self.pts.append([random.uniform(-BOX, BOX),
                              random.uniform(-BOX, BOX),
                              math.cos(ang) * speed, math.sin(ang) * speed])
-        self.trail = []          # remembered shapes; each = a list of (x, y)
+        self.trail = []          # Remembered shapes; each is a list of (x, y).
 
     def update(self, delta):
         if not self.fg:
             eventbus.emit(RequestForegroundPushEvent(self))
-            eventbus.emit(PatternDisable())      # borrow the LED ring
+            eventbus.emit(PatternDisable())      # Borrow the LED ring.
             self.fg = True
         dt = delta / 1000.0
         self.t += dt
         b = self.button_states
         if b.get(BUTTON_TYPES["CANCEL"]):
             b.clear()
-            eventbus.emit(PatternEnable())       # hand the ring back
+            eventbus.emit(PatternEnable())       # Hand the ring back.
             self.minimise()
             return False
         if b.get(BUTTON_TYPES["CONFIRM"]):
@@ -82,16 +83,17 @@ class Qix(app.App):
             self.npts = 2 + (self.npts - 1) % 3  # 2 -> 3 -> 4 -> back to 2
             self.respawn()
         if b.get(BUTTON_TYPES["RIGHT"]) or b.get(BUTTON_TYPES["LEFT"]):
+            step = 1 if b.get(BUTTON_TYPES["RIGHT"]) else -1
             b.clear()
-            self.palette = (self.palette + 1) % 3
+            self.palette = (self.palette + step) % 3
         for p in self.pts:                       # p = [x, y, vx, vy]
             p[0] += p[2] * dt
             p[1] += p[3] * dt
-            if p[0] < -BOX or p[0] > BOX:        # hit a side wall: bounce
+            if p[0] < -BOX or p[0] > BOX:        # Hit a side wall: bounce.
                 p[2], p[0] = -p[2], max(-BOX, min(BOX, p[0]))
-            if p[1] < -BOX or p[1] > BOX:        # hit the floor or ceiling
+            if p[1] < -BOX or p[1] > BOX:        # Hit the floor or ceiling.
                 p[3], p[1] = -p[3], max(-BOX, min(BOX, p[1]))
-        # remember today's shape, forget the oldest one
+        # Remember this frame's shape, then forget the oldest one.
         self.trail.append([(p[0], p[1]) for p in self.pts])
         if len(self.trail) > TRAIL:
             self.trail.pop(0)
@@ -99,7 +101,7 @@ class Qix(app.App):
         return True
 
     def head_colour(self):
-        # palette 0 drifts around the rainbow; the others hold one mood
+        # Palette 0 drifts around the rainbow; the others hold one mood.
         if self.palette == 0:
             return hue((self.t * RAINBOW) % 1.0)
         if self.palette == 1:
@@ -107,7 +109,7 @@ class Qix(app.App):
         return ICE
 
     def light_ring(self):
-        # the LEDs breathe the head colour, a slow wave chasing round the ring
+        # The LEDs breathe in the head colour as a wave circles the ring.
         r, g, bl = self.head_colour()
         base = self.t * LED_WAVE                 # wave speed
         for i in range(1, 13):
@@ -123,16 +125,16 @@ class Qix(app.App):
         hr, hg, hb = self.head_colour()
         for idx in range(n):
             shape = self.trail[idx]
-            age = (idx + 1) / n              # 0 = oldest memory, 1 = right now
+            age = (idx + 1) / n              # Near 0 = oldest; 1 = right now.
             ctx.line_width = 1.0 + 2.0 * age
             ctx.rgba(hr, hg, hb, age * age * 0.9)   # squared: old dies faster
             hx, hy = shape[0]
             ctx.move_to(hx, hy)
             for (x, y) in shape[1:]:
                 ctx.line_to(x, y)
-            ctx.line_to(hx, hy)              # come back home: a closed loop
+            ctx.line_to(hx, hy)              # Return home to close the loop.
             ctx.stroke()
-        ctx.rgb(1, 1, 1)                     # bright white heads mark "now"
+        ctx.rgb(1, 1, 1)                     # Bright white heads mark "now".
         for (x, y) in self.trail[-1] if self.trail else []:
             ctx.arc(x, y, 3, 0, 6.2832, True).fill()
         ctx.restore()
@@ -141,6 +143,6 @@ class Qix(app.App):
 __app_export__ = Qix
 
 # ------------------------------ try this --------------------------------------
-# - drag or tap TRAIL to 80 and SPEED_MAX to 300.0 -- long ribbons whip around the box
-# - squeeze BOX down to 40: the whole dance folds into a knot mid-screen
-# - in draw(), change  age * age * 0.9  to  age * 0.9  for a gentler, even fade
+# - Raise TRAIL to 80 and SPEED_MAX to 300.0. Long ribbons whip around the box.
+# - Squeeze BOX down to 40 and the whole dance folds into a knot at mid-screen.
+# - In draw(), change  age * age * 0.9  to  age * 0.9  for a softer, even fade.

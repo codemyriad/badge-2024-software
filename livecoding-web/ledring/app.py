@@ -1,14 +1,14 @@
-# ledring (10) -- LED / display phase-lock. Twelve dots on the glass sit at the
-# same angles as the 12 bezel LEDs; one shared phase animates both in lockstep.
+# ledring (10) -- Two rings, one clock. Twelve dots on the glass mirror the
+# twelve bezel LEDs, and a shared clock keeps both rings moving together.
 #
 # HOW IT WORKS
-#   The badge has 12 LEDs around its rim. Each frame we keep ONE clock (the
-#   phase), turn it into 12 colours, and send every colour to two places at
-#   once: the real LED, and a dot drawn on screen at that LED's exact angle.
-#   Same numbers in, same light out -- glass and bezel can never drift apart.
-#   (A system service owns the LEDs; we borrow the ring and return it on exit.)
+#   The badge has twelve LEDs around its rim. Each frame, we use one clock to
+#   make twelve colours, then send every colour to two places: a physical LED
+#   and the screen dot at its matching angle. Both rings receive the same
+#   values, so glass and bezel stay perfectly aligned. A system service normally
+#   owns the LEDs; we borrow the ring and return it when the app exits.
 #
-# BUTTONS   LEFT/RIGHT cycle comet -> pulse -> rainbow - CANCEL exits
+# BUTTONS   LEFT/RIGHT previous/next pattern - CANCEL exits
 import app
 import math
 from events.input import Buttons, BUTTON_TYPES
@@ -20,22 +20,22 @@ from tildagonos import tildagonos
 TAU = 6.28318
 
 # ------------------------------ tweak me -------------------------------------
-# Drag a number to change it (double-click, or tap on a phone, for a slider);
-# the "MIN<n<MAX" notes set each slider's range.
-SPEED = 1.6                 # -6<n<6   comet speed, LEDs per second .... race it: 5.0
-TAIL = 3.5                  # 0<n<16   LEDs the tail fades over . try 1.5 (spark) or 6.0
-RING = 88                   # 0<n<120  radius of the on-screen ring .... pull it in: 60
-DOT_MIN = 9                 # 0<n<20   dot size when its LED is dark ... try 4
-DOT_GROW = 6                # 0<n<20   extra size at full brightness ... try 14 (blobby)
-PULSE_RATE = 3.0            # 0<n<6    heartbeats, roughly per second .. calm it: 1.0
-PULSE_TWIST = 0.0           # 0<n<2    pulse phase twist per LED .. try 0.5 (chasing wave)
-SPIN = 0.2                  # -1<n<1   rainbow turns per second .. try -0.2 to reverse
-COMET = (1.0, 0.6, 0.1)     # comet colour (amber) .. icy: (0.2, 0.6, 1.0)
-PULSE = (0.1, 1.0, 1.0)     # pulse colour (teal) .. warm: (1.0, 0.4, 0.1)
+# Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
+# A "MIN<n<MAX" note sets the slider's range.
+SPEED = 1.6                 # comet speed in LEDs/sec; race it at 5.0 -6<n<6
+TAIL = 3.5                  # LEDs the tail fades over; try 1.5 (spark) or 6.0 0<n<16
+RING = 88                   # on-screen ring radius; pull it in to 60 0<n<120
+DOT_MIN = 9                 # dark LED dot radius; try 4 0<n<20
+DOT_GROW = 6                # extra radius at full brightness; try 14 (blobby) 0<n<20
+PULSE_RATE = 3.0            # pulse speed in radians/sec; calm it to 1.0 0<n<6
+PULSE_TWIST = 0.0           # phase twist per LED; try 0.5 for a chasing wave 0<n<2
+SPIN = 0.2                  # rainbow turns/sec; try -0.2 to reverse -1<n<1
+COMET = (1.0, 0.6, 0.1)     # comet colour (amber); icy: (0.2, 0.6, 1.0)
+PULSE = (0.1, 1.0, 1.0)     # pulse colour (teal); warm: (1.0, 0.4, 0.1)
 
 
 def hue(h):
-    # walk 0..1 around the colour wheel: red -> yellow -> green -> blue -> red
+    # Walk 0..1 around the colour wheel: red -> yellow -> green -> blue -> red.
     h = h - int(h)
     i = int(h * 6)
     f = h * 6 - i
@@ -54,54 +54,57 @@ def hue(h):
 
 
 def led_angle(i):
-    # LED 1 sits at the top of the badge; each next one is 1/12 turn clockwise
+    # LED 1 sits at the top; each following LED is 1/12 turn clockwise.
     return -math.pi / 2 + i * (TAU / 12)
 
 
 class Ledring(app.App):
-    """One phase, twelve colours, two outputs: the LEDs and the screen."""
+    """Turn one clock into twelve colours shared by the LEDs and screen."""
 
     def __init__(self, config=None):
         super().__init__()
         self.button_states = Buttons(self)
-        self.fg = False        # have we taken the screen + LEDs yet?
-        self.t = 0.0           # the shared phase: seconds since start
+        self.fg = False        # Have we taken the screen and LEDs yet?
+        self.t = 0.0           # The shared clock: seconds since start.
         self.mode = 0          # 0 comet, 1 pulse, 2 rainbow
 
     def update(self, delta):
         if not self.fg:
             eventbus.emit(RequestForegroundPushEvent(self))
-            eventbus.emit(PatternDisable())   # our ring now
+            eventbus.emit(PatternDisable())   # Borrow the LED ring.
             self.fg = True
         self.t += delta / 1000.0
         b = self.button_states
         if b.get(BUTTON_TYPES["CANCEL"]):
             b.clear()
-            eventbus.emit(PatternEnable())    # give the ring back
+            eventbus.emit(PatternEnable())    # Give the LED ring back.
             self.minimise()
             return False
         if b.get(BUTTON_TYPES["RIGHT"]) or b.get(BUTTON_TYPES["LEFT"]):
+            step = 1 if b.get(BUTTON_TYPES["RIGHT"]) else -1
             b.clear()
-            self.mode = (self.mode + 1) % 3
+            self.mode = (self.mode + step) % 3
         return True
 
     def ring_colours(self):
-        # turn the one phase into 12 (r,g,b) 0..1 colours + where the head is
+        # Turn one clock into twelve 0..1 (r,g,b) colours and a comet position.
         t = self.t
-        head = (t * SPEED) % 12               # comet position, in LED numbers
+        head = (t * SPEED) % 12               # Comet position, in LED numbers.
+        travel = 1 if SPEED >= 0 else -1       # Which way the comet is moving.
+        tail = max(0.001, TAIL)                # Stay safe if TAIL is dragged to 0.
         out = []
         for i in range(12):
             if self.mode == 0:                        # comet
-                d = min((i - head) % 12, (head - i) % 12)   # ring distance
-                f = max(0.0, 1.0 - d / TAIL)  # 1 at the head, 0 far behind
+                d = ((head - i) * travel) % 12  # Distance behind the moving head.
+                f = max(0.0, 1.0 - d / tail)    # Fade towards the tip of the tail.
                 out.append((f * COMET[0], f * COMET[1], f * COMET[2]))
             elif self.mode == 1:                      # pulse
-                # every LED breathes together (drag the 0.0 to twist it)
+                # Every LED breathes together; raise PULSE_TWIST to make a wave.
                 wave = math.sin(t * PULSE_RATE - i * PULSE_TWIST)
                 f = 0.15 + 0.85 * (0.5 + 0.5 * wave)
                 out.append((PULSE[0] * f, PULSE[1] * f, PULSE[2] * f))
             else:                                     # rainbow
-                out.append(hue(i / 12.0 + t * SPIN))  # each LED 1/12 further
+                out.append(hue(i / 12.0 + t * SPIN))  # Each LED is 1/12 turn further.
         return out, head
 
     def draw(self, ctx):
@@ -110,18 +113,18 @@ class Ledring(app.App):
         cols, head = self.ring_colours()
         for i in range(12):
             r, g, bl = cols[i]
-            # the SAME colour goes to the physical LED and to the screen dot
+            # Send the same colour to the physical LED and its screen dot.
             tildagonos.leds[i + 1] = (int(r * 255), int(g * 255), int(bl * 255))
             a = led_angle(i)
             x = RING * math.cos(a)
             y = RING * math.sin(a)
             ctx.rgb(max(0.0, min(1.0, r)), max(0.0, min(1.0, g)),
                     max(0.0, min(1.0, bl)))
-            bright = (r + g + bl) / 3.0       # brighter LED = bigger dot
+            bright = (r + g + bl) / 3.0       # A brighter LED gets a bigger dot.
             ctx.arc(x, y, DOT_MIN + DOT_GROW * bright, 0, TAU, True).fill()
         tildagonos.leds.write()
-        if self.mode != 1:
-            # a hand pointing at the comet head, so the lockstep is obvious
+        if self.mode == 0:
+            # A hand marks the comet head on the glass.
             a = led_angle(head)
             ctx.line_width = 3
             ctx.rgb(0.9, 0.9, 0.9)
@@ -137,8 +140,8 @@ class Ledring(app.App):
 __app_export__ = Ledring
 
 # ------------------------------ try this --------------------------------------
-# - in pulse mode, drag or tap the 0.0 in "i * 0.0" up to 0.5: the shared heartbeat
-#   unrolls into a wave chasing itself around the ring
-# - set TAIL to 12.0: the whole ring glows and the comet becomes a soft tide
-# - make SPEED negative (-1.6): comet, pointer and LEDs all reverse together --
-#   every one of them reads the same phase
+# - In pulse mode, raise PULSE_TWIST from 0.0 towards 0.5. The shared heartbeat
+#   unfurls into a wave chasing itself around the ring.
+# - Set TAIL to 12.0: the whole ring glows and the comet becomes a soft tide.
+# - In comet mode, make SPEED negative (-1.6). Comet, pointer, and LEDs all
+#   reverse together because all three read the same clock.

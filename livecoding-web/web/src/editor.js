@@ -23,9 +23,9 @@ import {setDiagnostics, lintGutter} from "@codemirror/lint";
 // Colour-channel numbers are skipped here — their swatch/picker covers them.
 //
 // A `MIN<var<MAX` annotation anywhere on the line sets the slider's range.
-// With one number on the line the letter is usually `n` (`# 3<n<22`); with
-// several, letters map to them left-to-right by position:
-//   constants = (2.2, 3.3, 4.4)   # 1<a<5  3<b<10  0<c<1
+// With one number on the line the letter is usually `n` (`# dot count; 3<n<22`);
+// with several, letters map to them left-to-right by position:
+//   constants = (2.2, 3.3, 4.4)   # three channels; 1<a<5  3<b<10  0<c<1
 // ---------------------------------------------------------------------------
 
 // Find a plain decimal Number token at `pos`. Returns {from, to, text} with a

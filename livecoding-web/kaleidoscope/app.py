@@ -1,14 +1,15 @@
-# kaleidoscope (6) -- Hex kaleidoscope. One tiny random doodle, stamped and mirrored
-# N times around the centre -- instant snowflake.
+# kaleidoscope (6) -- Pocket kaleidoscope. Rotate and mirror one tiny moving
+# motif around the centre, and an instant snowflake appears.
 #
 # HOW IT WORKS
-#   A real kaleidoscope holds just ONE pinch of coloured junk -- the mirrors
-#   do everything else. Same trick here: each frame we draw one small doodle
-#   (a spoke plus two drifting dots), rotate-stamp it N times around the
-#   centre, and stamp a flipped twin each time so the wedges mirror like
-#   glass. The doodle is random; the symmetry is what makes it beautiful.
+#   A real kaleidoscope needs only a pinch of coloured pieces; its mirrors do
+#   everything else. We use the same trick. Each frame, we draw one small motif
+#   (a spoke and two drifting dots), stamp it around the centre, then stamp a
+#   flipped twin in every wedge. The motif is simple; symmetry makes it bloom.
 #
-# BUTTONS   CONFIRM new random doodle - RIGHT/LEFT change symmetry - CANCEL exits
+# See also:  kaleidoscopes -- https://en.wikipedia.org/wiki/Kaleidoscope
+#
+# BUTTONS   LEFT/RIGHT previous/next symmetry - CONFIRM rerolls - CANCEL exits
 import app
 import math
 import random
@@ -17,28 +18,28 @@ from system.eventbus import eventbus
 from system.scheduler.events import RequestForegroundPushEvent
 
 # ------------------------------ tweak me -------------------------------------
-# Drag a number to change it (double-click, or tap on a phone, for a slider);
-# the "MIN<n<MAX" notes set each slider's range.
-SYMMETRIES = (6, 8, 12)   # wedge counts RIGHT/LEFT step through . try (3, 5, 7)
-WHIRL      = 0.2          # -1<n<2   spin of the whole flake ....... try 1.0, or -0.4
-HUE_DRIFT  = 0.05         # 0<n<1    colours creep round the rainbow ... rush them: 0.40
-SQUASH     = 0.5          # 0<n<2    dot orbit shape: 1.0 round loop, 0.1 flat pancake
-LINE_W     = 2.0          # 0<n<12   spoke thickness ................... chunky: 6.0
-ORBIT_MIN  = 30           # 0<n<120  closest the big dot orbits ....... try 10
-ORBIT_MAX  = 80           # 0<n<120  furthest the big dot orbits ...... try 118 (wild)
-SPIN_MIN   = 0.6          # 0<n<6    slowest a reroll can spin ........ try 0.1 (lazy)
-SPIN_MAX   = 2.2          # 0<n<6    fastest a reroll can spin ........ try 5.0 (dizzy)
-DOT_MIN    = 6            # 0<n<40   smallest dot a reroll can pick ... try 12
-DOT_MAX    = 16           # 0<n<40   biggest dot a reroll can pick ..... 30, then CONFIRM
-REACH_MIN  = 60           # 0<n<120  shortest spoke a reroll can pick .. try 20
-REACH_MAX  = 105          # 0<n<120  longest spoke a reroll can pick ... 118 kisses the rim
+# Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
+# A "MIN<n<MAX" note sets the slider's range.
+SYMMETRIES = (6, 8, 12)   # rotations LEFT/RIGHT step through; try (3, 5, 7)
+WHIRL      = 0.2          # whole-flake spin; try 1.0 or -0.4 -1<n<2
+HUE_DRIFT  = 0.05         # rainbow drift; rush it with 0.40 0<n<1
+SQUASH     = 0.5          # dot orbit: 1.0 round, 0.1 a flat pancake 0<n<2
+LINE_W     = 2.0          # spoke thickness; try a chunky 6.0 0<n<12
+ORBIT_MIN  = 30           # closest big-dot orbit; try 10 0<n<120
+ORBIT_MAX  = 80           # furthest big-dot orbit; 118 gets wild 0<n<120
+SPIN_MIN   = 0.6          # slowest reroll spin; try a lazy 0.1 0<n<6
+SPIN_MAX   = 2.2          # fastest reroll spin; try a dizzy 5.0 0<n<6
+DOT_MIN    = 6            # smallest possible dot radius; try 12 0<n<40
+DOT_MAX    = 16           # biggest possible dot radius; try 30, then CONFIRM 0<n<40
+REACH_MIN  = 60           # shortest possible spoke; try 20 0<n<120
+REACH_MAX  = 105          # longest possible spoke; 118 kisses the rim 0<n<120
 
 TAU = 6.28318
 
 # ---------------------------- a pocket rainbow --------------------------------
 
 def rainbow(h):
-    # hue 0..1 -> (r,g,b), walking the six edges of the colour wheel
+    # Walk hue 0..1 along the six edges of the colour wheel to make (r,g,b).
     h = h - int(h)
     i = int(h * 6)
     f = h * 6 - i
@@ -57,7 +58,7 @@ def rainbow(h):
 
 
 class Kaleidoscope(app.App):
-    """Roll a random doodle, then let rotational symmetry do the beauty."""
+    """Reroll a small motif, then let rotational symmetry make it bloom."""
 
     def __init__(self, config=None):
         super().__init__()
@@ -68,7 +69,7 @@ class Kaleidoscope(app.App):
         self.reseed()
 
     def reseed(self):
-        # roll a fresh doodle: how far the big dot orbits, how fast, how big
+        # Reroll the motif's orbit, speed, dot size, hue, and spoke reach.
         self.orbit = random.uniform(ORBIT_MIN, ORBIT_MAX)
         self.spin = random.uniform(SPIN_MIN, SPIN_MAX) * random.choice((-1, 1))
         self.dot = random.uniform(DOT_MIN, DOT_MAX)
@@ -97,15 +98,15 @@ class Kaleidoscope(app.App):
         return True
 
     def motif(self, ctx):
-        # the ONE doodle everything is made of: a spoke and two riding dots
+        # This one motif -- a spoke and two riding dots -- makes the whole image.
         angle = self.t * self.spin
-        ox = math.cos(angle) * self.orbit           # the big dot rides an oval
+        ox = math.cos(angle) * self.orbit           # The big dot rides an oval.
         oy = math.sin(angle) * self.orbit * SQUASH
         r, g, b = rainbow(self.hue + self.t * HUE_DRIFT)
         ctx.line_width = LINE_W
         ctx.rgba(r, g, b, 0.9)
         ctx.move_to(0, 0).line_to(self.reach, 0).stroke()
-        ctx.rgba(b, r, g, 0.85)   # same rainbow, channels shuffled: free harmony
+        ctx.rgba(b, r, g, 0.85)   # Shuffle one rainbow into a matching colour.
         ctx.arc(ox, oy, self.dot, 0, TAU, True).fill()
         ctx.rgba(g, b, r, 0.6)
         ctx.arc(self.reach * 0.7,   # little dot sits 70% of the way out...
@@ -116,7 +117,7 @@ class Kaleidoscope(app.App):
         ctx.save()
         ctx.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
         sym = SYMMETRIES[self.symi % len(SYMMETRIES)]
-        ctx.rotate(self.t * WHIRL)         # the whole flake turns, slowly
+        ctx.rotate(self.t * WHIRL)         # The whole flake turns slowly.
         for s in range(sym):
             ctx.save()
             ctx.rotate(TAU * s / sym)      # swing round to this wedge...
@@ -130,7 +131,9 @@ class Kaleidoscope(app.App):
 __app_export__ = Kaleidoscope
 
 # ------------------------------ try this --------------------------------------
-# - drag or tap the 12 in SYMMETRIES up to 24, press RIGHT until it's live: lace doily
-# - set WHIRL to -0.4 and SQUASH to 1.0 -- reverse spin, perfectly round orbits
-# - in motif(), change line_to(self.reach, 0) to line_to(self.reach, 40):
-#   every spoke bends, and the mirrors fold the bends into zigzag stars
+# - Raise the 12 in SYMMETRIES to 24, then choose it with RIGHT: the snowflake
+#   becomes a lace doily.
+# - Set WHIRL to -0.4 and SQUASH to 1.0 for reverse spin and perfectly round
+#   orbits.
+# - In motif(), change line_to(self.reach, 0) to line_to(self.reach, 40).
+#   Every spoke tilts, and the mirrors fold those slanted lines into zigzag stars.

@@ -27,29 +27,29 @@ reads the source. Where one builds on prior art its header says so
 
 <table>
 <tr>
-<td align="center"><img src="tixy/tixy.gif" width="200"><br><b>1 · <code>tixy</code></b> — Tixy grid<br><sub>one formula → 16×16 dot field</sub><br><sub>LEFT/RIGHT formula · UP/DOWN speed</sub><br><sub>after <a href="https://tixy.land">tixy.land</a></sub></td>
-<td align="center"><img src="moire/moire.gif" width="200"><br><b>2 · <code>moire</code></b> — Moiré rings<br><sub>two drifting ring families interfere</sub><br><sub>RIGHT circles↔hexagons</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Moir%C3%A9_pattern">moiré pattern</a></sub></td>
-<td align="center"><img src="qix/qix.gif" width="200"><br><b>3 · <code>qix</code></b> — Qix tracer ⬤<br><sub>bouncing points, fading trail</sub><br><sub>CONFIRM add point · RIGHT palette</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Qix">Qix (1981)</a></sub></td>
+<td align="center"><img src="tixy/tixy.gif" width="200"><br><b>1 · <code>tixy</code></b> — Tixy dot field<br><sub>one formula → 16×16 dot field</sub><br><sub>LEFT/RIGHT formula · UP/DOWN speed</sub><br><sub>after <a href="https://tixy.land">tixy.land</a></sub></td>
+<td align="center"><img src="moire/moire.gif" width="200"><br><b>2 · <code>moire</code></b> — Moiré rings<br><sub>two drifting ring families interfere</sub><br><sub>LEFT/RIGHT circles↔polygons</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Moir%C3%A9_pattern">moiré pattern</a></sub></td>
+<td align="center"><img src="qix/qix.gif" width="200"><br><b>3 · <code>qix</code></b> — Qix tracer ⬤<br><sub>bouncing points, fading trail</sub><br><sub>LEFT/RIGHT palette · CONFIRM point count</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Qix">Qix (1981)</a></sub></td>
 </tr>
 <tr>
-<td align="center"><img src="starfield/starfield.gif" width="200"><br><b>4 · <code>starfield</code></b> — IMU starfield ⬤<br><sub>tilt steers the drift</sub><br><sub>tilt (WASD in sim) · UP/DOWN warp</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Demo_effect">demo effect</a></sub></td>
+<td align="center"><img src="starfield/starfield.gif" width="200"><br><b>4 · <code>starfield</code></b> — Tilt-steered starfield ⬤<br><sub>tilt steers the drift</sub><br><sub>tilt (WASD in sim) · UP/DOWN warp</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Demo_effect">demo effect</a></sub></td>
 <td align="center"><img src="tunnel/tunnel.gif" width="200"><br><b>5 · <code>tunnel</code></b> — Polar tunnel<br><sub>concentric rings breathe</sub><br><sub>RIGHT colour scheme</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Demo_effect">demo effect</a></sub></td>
-<td align="center"><img src="kaleidoscope/kaleidoscope.gif" width="200"><br><b>6 · <code>kaleidoscope</code></b> — Hex kaleidoscope<br><sub>one wedge stamped N-fold</sub><br><sub>CONFIRM randomise · RIGHT/LEFT symmetry</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Kaleidoscope">kaleidoscope</a></sub></td>
+<td align="center"><img src="kaleidoscope/kaleidoscope.gif" width="200"><br><b>6 · <code>kaleidoscope</code></b> — Pocket kaleidoscope<br><sub>one wedge stamped N-fold</sub><br><sub>LEFT/RIGHT symmetry · CONFIRM reroll</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Kaleidoscope">kaleidoscope</a></sub></td>
 </tr>
 <tr>
-<td align="center"><img src="hopalong/hopalong.gif" width="200"><br><b>7 · <code>hopalong</code></b> — Hopalong<br><sub>strange-attractor cloud</sub><br><sub>RIGHT/LEFT preset</sub><br><sub>after <a href="https://en.wikibooks.org/wiki/Fractals/Hopalong">Hopalong attractor</a></sub></td>
-<td align="center"><img src="matrixrain/matrixrain.gif" width="200"><br><b>8 · <code>matrixrain</code></b> — Matrix rain<br><sub>glyph columns, round-cropped</sub><br><sub>RIGHT colour</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Matrix_digital_rain">digital rain</a></sub></td>
-<td align="center"><img src="plasma/plasma.gif" width="200"><br><b>9 · <code>plasma</code></b> — Plasma tiles<br><sub>16×16 sum-of-sines plasma</sub><br><sub>RIGHT palette</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Plasma_effect">plasma effect</a></sub></td>
+<td align="center"><img src="hopalong/hopalong.gif" width="200"><br><b>7 · <code>hopalong</code></b> — Hopalong attractor<br><sub>strange-attractor cloud</sub><br><sub>LEFT/RIGHT preset</sub><br><sub>after <a href="https://en.wikibooks.org/wiki/Fractals/Hopalong">Hopalong attractor</a></sub></td>
+<td align="center"><img src="matrixrain/matrixrain.gif" width="200"><br><b>8 · <code>matrixrain</code></b> — Digital rain<br><sub>glyph columns, round-cropped</sub><br><sub>LEFT/RIGHT colour</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Matrix_digital_rain">digital rain</a></sub></td>
+<td align="center"><img src="plasma/plasma.gif" width="200"><br><b>9 · <code>plasma</code></b> — Plasma tiles<br><sub>16×16 sum-of-sines plasma</sub><br><sub>LEFT/RIGHT palette</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Plasma_effect">plasma effect</a></sub></td>
 </tr>
 <tr>
-<td align="center"><img src="ledring/ledring.gif" width="200"><br><b>10 · <code>ledring</code></b> — LED phase-lock ⬤<br><sub>screen + ring LEDs share one phase</sub><br><sub>RIGHT comet/pulse/rainbow</sub></td>
-<td align="center"><img src="pipes/pipes.gif" width="200"><br><b>11 · <code>pipes</code></b> — Pipes grower<br><sub>orthogonal pipe runs on a grid</sub><br><sub>CONFIRM clear</sub><br><sub>after <a href="https://devblogs.microsoft.com/oldnewthing/20240611-00/?p=109881">3D Pipes</a></sub></td>
-<td align="center"><img src="cellular/cellular.gif" width="200"><br><b>12 · <code>cellular</code></b> — Cellular<br><sub>Life / Brian's Brain / cyclic</sub><br><sub>CONFIRM reseed · RIGHT rule</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life">Game of Life</a></sub></td>
+<td align="center"><img src="ledring/ledring.gif" width="200"><br><b>10 · <code>ledring</code></b> — Two rings, one clock ⬤<br><sub>screen + ring LEDs share one phase</sub><br><sub>LEFT/RIGHT pattern</sub></td>
+<td align="center"><img src="pipes/pipes.gif" width="200"><br><b>11 · <code>pipes</code></b> — Growing pipes<br><sub>orthogonal pipe runs on a grid</sub><br><sub>CONFIRM clear</sub><br><sub>after <a href="https://devblogs.microsoft.com/oldnewthing/20240611-00/?p=109881">3D Pipes</a></sub></td>
+<td align="center"><img src="cellular/cellular.gif" width="200"><br><b>12 · <code>cellular</code></b> — Cellular playground<br><sub>Life / Brian's Brain / cyclic</sub><br><sub>LEFT/RIGHT rule · CONFIRM reseed</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life">Game of Life</a></sub></td>
 </tr>
 <tr>
-<td align="center"><img src="ribbons/ribbons.gif" width="200"><br><b>13 · <code>ribbons</code></b> — Drift lines<br><sub>braided spline ribbons</sub><br><sub>RIGHT/LEFT ribbon count</sub></td>
-<td align="center"><img src="metaballs/metaballs.gif" width="200"><br><b>14 · <code>metaballs</code></b> — Metaballs (lite)<br><sub>orbiting translucent blobs</sub><br><sub>RIGHT/LEFT blob count</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Metaballs">metaballs</a></sub></td>
-<td align="center"><img src="timescope/timescope.gif" width="200"><br><b>15 · <code>timescope</code></b> — Timescope ⬤<br><sub>times-table chords fold into cardioids</sub><br><sub>LEFT/RIGHT table · UP/DOWN speed · CONFIRM pins</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Cardioid#Cardioid_as_envelope_of_a_pencil_of_lines">multiplication circles</a></sub></td>
+<td align="center"><img src="ribbons/ribbons.gif" width="200"><br><b>13 · <code>ribbons</code></b> — Drifting ribbons<br><sub>braided spline ribbons</sub><br><sub>LEFT/RIGHT ribbon count</sub></td>
+<td align="center"><img src="metaballs/metaballs.gif" width="200"><br><b>14 · <code>metaballs</code></b> — Orbiting metaballs<br><sub>orbiting translucent blobs</sub><br><sub>LEFT/RIGHT blob count</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Metaballs">metaballs</a></sub></td>
+<td align="center"><img src="timescope/timescope.gif" width="200"><br><b>15 · <code>timescope</code></b> — Multiplication circle ⬤<br><sub>times-table chords fold into cardioids</sub><br><sub>LEFT/RIGHT table · UP/DOWN speed · CONFIRM pins</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Cardioid#Cardioid_as_envelope_of_a_pencil_of_lines">multiplication circles</a></sub></td>
 </tr>
 </table>
 </details>
@@ -66,9 +66,10 @@ way. They are all plain Python — a badge or the host sim ignores them:
   slider). So hoist the fun knobs into the `# --- tweak me ---` block as bare
   literals and express colours as `(r, g, b)` constants, not computed/HSV
   expressions.
-- **Slider ranges** (`# MIN<n<MAX`): a note like `GRID = 16  # 4<n<24` sets
-  that number's slider bounds. One number per line uses `n`; with several on a
-  line, letters map left-to-right (`C = (2.2, 3.3)  # 1<a<5 3<b<10`). The
+- **Slider ranges** (`# MIN<n<MAX`): a note like
+  `GRID = 16  # dots per side; 4<n<24` sets that number's slider bounds. One
+  number per line uses `n`; with several on a line, letters map left-to-right
+  (`C = (2.2, 3.3)  # two channels; 1<a<5 3<b<10`). The
   bounds live in the comment, so a badge ignores them. `tixy` and `tunnel`
   annotate their whole tweak block this way.
 - **Pick-one groups** (`#: label`): a run of adjacent same-indent lines each

@@ -1,18 +1,18 @@
-# metaballs (14) -- Orbiting metaballs (lite). Glowing blobs circle the centre
-# and seem to melt together wherever their halos overlap.
+# metaballs (14) -- Orbiting metaballs. Glowing blobs circle the centre and
+# seem to melt into one another whenever their halos overlap.
 #
 # HOW IT WORKS
-#   Real metaballs measure a "goo field" at every pixel -- far too slow here.
-#   The trick: each blob is just a stack of see-through discs, small and
-#   bright in the middle, big and faint at the edge. Translucent colour piles
-#   up where discs overlap, so when two blobs drift close their halos build a
-#   bright bridge between them -- your eye reads it as goo merging.
-#   Each blob follows its own slightly detuned orbit, so they keep meeting.
+#   True metaballs calculate a "goo field" at every pixel -- too much work for
+#   this animation. Here, each blob is a stack of translucent discs: small and
+#   bright at the core, broad and faint at the edge. Colour builds up wherever
+#   those discs overlap. When two blobs draw close, their halos form a bright
+#   bridge and your eye completes the illusion of liquid merging.
+#   Slightly different orbits keep the blobs drifting apart and meeting again.
 #
-# Credits:   metaballs, invented by Jim Blinn for Carl Sagan's Cosmos --
+# Credits:   Jim Blinn invented metaballs for Carl Sagan's Cosmos --
 #            https://en.wikipedia.org/wiki/Metaballs
 #
-# BUTTONS   RIGHT/LEFT change blob count (3-5) - CANCEL exits
+# BUTTONS   LEFT/RIGHT previous/next blob count (3-5) - CANCEL exits
 import app
 import math
 from events.input import Buttons, BUTTON_TYPES
@@ -22,23 +22,23 @@ from system.scheduler.events import RequestForegroundPushEvent
 TAU = 6.28318
 
 # ------------------------------ tweak me -------------------------------------
-# Drag a number to change it (double-click, or tap on a phone, for a slider);
-# the "MIN<n<MAX" notes set each slider's range.
-SPEED   = 1.0    # 0<n<5    pace of the whole dance ...... try 0.3 (lava lamp) or 2.5
-ORBIT   = 40     # 0<n<120  average orbit radius, px ..... try 70 (blobs hug the rim)
-SWAY    = 18     # 0<n<80   how far orbits breathe .......... try 60 (wild dives)
-SIZE    = 46     # 0<n<100  blob radius, px ................. try 65 (one big glob)
-LAYERS  = 5      # 1<n<12   discs per blob .................. try 2 (flat) or 8 (silky)
-HAZE    = 0.12   # 0<n<1    alpha of the outermost halo ..... try 0.30 (foggy)
-GLOW    = 0.26   # 0<n<1    extra alpha at the core ......... try 0.45 (hot centres)
+# Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
+# A "MIN<n<MAX" note sets the slider's range.
+SPEED   = 1.0    # pace of the dance; try 0.3 for lava-lamp drift or 2.5 for a rush 0<n<5
+ORBIT   = 40     # average orbit radius in px; try 70 to hug the rim 0<n<120
+SWAY    = 18     # orbit breathing distance; try 60 for wild dives 0<n<80
+SIZE    = 46     # blob radius in px; try 65 for one large glob 0<n<100
+LAYERS  = 5      # discs per blob; try 2 for flat discs or 8 for silky light 1<n<12
+HAZE    = 0.12   # base halo alpha; try 0.30 for a foggy glow 0<n<1
+GLOW    = 0.26   # extra core alpha; try 0.45 for hot centres 0<n<1
 PALETTE = ((1.0, 0.3, 0.3), (0.3, 0.6, 1.0), (0.4, 1.0, 0.5),
            (1.0, 0.8, 0.2), (0.9, 0.4, 1.0))   # one colour per blob
 
 # ------------------------------ one blob --------------------------------------
 
 def draw_blob(ctx, x, y, colour):
-    # paint the stack core-first: each later disc is bigger and fainter,
-    # so the blob fades out smoothly instead of ending at a hard edge
+    # Paint from the core out: each disc grows larger and fainter, giving the
+    # blob a soft fade instead of a hard edge.
     for layer in range(LAYERS):
         heat = (LAYERS - layer) / LAYERS       # 1.0 at the core, ~0 outside
         radius = SIZE * (0.25 + 0.75 * (layer + 1) / LAYERS)
@@ -47,14 +47,14 @@ def draw_blob(ctx, x, y, colour):
 
 
 class Metaballs(app.App):
-    """Move each blob along its wobbly orbit, then paint the disc stacks."""
+    """Guide each blob around a wobbly orbit and paint its layered glow."""
 
     def __init__(self, config=None):
         super().__init__()
         self.button_states = Buttons(self)
-        self.fg = False        # have we taken the screen yet?
-        self.t = 0.0           # seconds since start, scaled by SPEED
-        self.count = 3         # blobs on screen (RIGHT/LEFT cycle 3-5)
+        self.fg = False        # Have we taken the screen yet?
+        self.t = 0.0           # Seconds since launch, scaled by SPEED.
+        self.count = 3         # Blobs on screen; RIGHT/LEFT cycle through 3-5.
 
     def update(self, delta):
         if not self.fg:
@@ -68,7 +68,7 @@ class Metaballs(app.App):
             return False
         if b.get(BUTTON_TYPES["RIGHT"]):
             b.clear()
-            self.count = 3 + self.count % 3          # 3 -> 4 -> 5 -> 3
+            self.count = 3 + (self.count - 2) % 3    # 3 -> 4 -> 5 -> 3
         if b.get(BUTTON_TYPES["LEFT"]):
             b.clear()
             self.count = 3 + (self.count - 1) % 3    # 3 -> 5 -> 4 -> 3
@@ -79,12 +79,12 @@ class Metaballs(app.App):
         ctx.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
         t = self.t
         for k in range(self.count):
-            # spread the blobs evenly round the circle to start with...
+            # Start with the blobs evenly spaced around the circle...
             start = k * (TAU / self.count)
-            # ...then let each orbit breathe in and out at its own moment
+            # ...then let every orbit breathe in and out on its own rhythm.
             orbit = ORBIT + SWAY * math.sin(t * 0.5 + k)
-            # 0.12 and 0.1 detune each blob's tempo -- drag them toward 0
-            # and the blobs fall into formation; bigger and they scatter
+            # The 0.12 and 0.1 offsets give each blob a different tempo. Move
+            # them towards 0 for neat formation flying, or higher to scatter.
             x = math.cos(t * (0.6 + 0.12 * k) + start) * orbit
             y = math.sin(t * (0.5 + 0.1 * k) + start) * orbit * 0.9
             draw_blob(ctx, x, y, PALETTE[k % len(PALETTE)])
@@ -94,9 +94,9 @@ class Metaballs(app.App):
 __app_export__ = Metaballs
 
 # ------------------------------ try this --------------------------------------
-# - drag or tap SWAY up to 60: the blobs dive right through the middle and pile
-#   into one white-hot blaze every time they cross
-# - set LAYERS to 1 -- suddenly it's just flat circles. The whole metaball
-#   illusion lives in that stack of fading discs
-# - drag or tap the 0.9 at the end of the y line down to 0.3 and the dance
-#   flattens into a shallow band, like blobs on a horizon
+# - Raise SWAY to 60. The blobs dive through the middle and flare into one
+#   white-hot blaze whenever their paths cross.
+# - Set LAYERS to 1 and the liquid becomes a handful of flat circles. The whole
+#   illusion lives in those layers of fading light.
+# - Lower the 0.9 at the end of the y line to 0.3. The dance flattens into a
+#   shallow band, like glowing creatures gathered on the horizon.

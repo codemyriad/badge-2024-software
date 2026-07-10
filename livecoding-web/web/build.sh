@@ -145,8 +145,17 @@ for name in os.listdir(demos_dir):
     app = os.path.join(demos_dir, name, "app.py")
     if not os.path.isfile(app):
         continue
-    first = open(app).readline().strip()
-    m = re.match(rf"#\s*{re.escape(name)}\s*\((\d+)\)\s*--\s*(.+)", first)
+    # Join the wrapped opening comment so the gallery gets the complete blurb,
+    # not just whichever words happened to fit on the first physical line.
+    head = []
+    for line in open(app).read().splitlines():
+        if line.strip() == "#":
+            break
+        if not line.lstrip().startswith("#"):
+            break
+        head.append(line.lstrip("# ").rstrip())
+    first = " ".join(head)
+    m = re.match(rf"{re.escape(name)}\s*\((\d+)\)\s*--\s*(.+)", first)
     if m:
         n = int(m.group(1))
         rest = m.group(2)

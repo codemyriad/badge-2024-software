@@ -1,18 +1,20 @@
-# cellular (12) -- Cellular playground. A wrap-around grid where every cell obeys
-# one tiny neighbour rule: Life, Brian's Brain, or cyclic.
+# cellular (12) -- Cellular playground. Three tiny rules turn random noise into
+# Life, Brian's Brain, or a cyclic chase of colour.
 #
 # HOW IT WORKS
-#   The grid is a tiny world: a few times a second every cell looks at its
-#   eight neighbours and one rule picks its fate. LIFE: born next to exactly
-#   3 live cells, survive with 2-3 (survivors slowly blush red). BRAIN: fire,
-#   tire, rest -- rest ignites beside exactly 2 sparks. CYCLIC: four colours,
-#   each eating the one before it. Nobody plans it; patterns grow themselves.
+#   The grid is a tiny world. A few times a second, every cell checks its eight
+#   neighbours and the current rule chooses what happens next. In LIFE, a cell
+#   is born beside exactly 3 live neighbours and survives with 2 or 3; older
+#   survivors slowly blush red. In BRAIN, sparks fade into resting cells, and
+#   resting cells ignite beside exactly 2 sparks. In CYCLIC, four colours chase
+#   one another around a loop. Nothing directs them, yet intricate patterns
+#   organise themselves.
 #
 # See also:  Conway's Game of Life -- https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life
 #            Brian's Brain -- https://en.wikipedia.org/wiki/Brian%27s_Brain
 #            cyclic CA -- https://en.wikipedia.org/wiki/Cyclic_cellular_automaton
 #
-# BUTTONS   RIGHT/LEFT next rule - CONFIRM fresh random seed - CANCEL exits
+# BUTTONS   LEFT/RIGHT previous/next rule - CONFIRM reseeds - CANCEL exits
 import app
 import random
 from events.input import Buttons, BUTTON_TYPES
@@ -20,14 +22,14 @@ from system.eventbus import eventbus
 from system.scheduler.events import RequestForegroundPushEvent
 
 # ------------------------------ tweak me -------------------------------------
-# Drag a number to change it (double-click, or tap on a phone, for a slider);
-# the "MIN<n<MAX" notes set each slider's range.
-GRID       = 20                # 4<n<28  cells per side .... try 14; >20 chugs the badge
-CELL       = 10                # 4<n<20  px per cell ....... try 11 to fill the screen
-STEP_EVERY = 3                 # 0<n<16  frames per generation ..... 1 races, 8 crawls
-SEED       = 0.32              # 0<n<1   fraction alive on reseed  lonely 0.1, mobbed 0.6
-GAP        = 0.6               # 0<n<5   grout between cells  0.0 fuses, 3.0 makes beads
-AGE_TINT   = 0.1               # 0<n<1   how fast Life survivors blush red .... try 0.5
+# Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
+# A "MIN<n<MAX" note sets the slider's range.
+GRID       = 20    # cells per side; try 14, above 20 works the badge hard 4<n<28
+CELL       = 10    # cell size in px; try 11 to fill the screen 4<n<20
+STEP_EVERY = 3     # frames per generation; 1 races, 8 crawls 0<n<16
+SEED       = 0.32  # fraction alive on reseed; 0.1 lonely, 0.6 mobbed 0<n<1
+GAP        = 0.6   # grout between cells; 0.0 fuses, 3.0 makes beads 0<n<5
+AGE_TINT   = 0.1   # how fast Life survivors blush red; try 0.5 0<n<1
 LIFE_YOUNG = (0.2, 1.0, 0.3)   # Life cell, freshly born (green)
 LIFE_OLD   = (1.0, 0.4, 0.3)   # Life cell, old survivor (red blush)
 FIRING     = (0.4, 0.8, 1.0)   # Brian's Brain spark colour (electric blue)
@@ -36,24 +38,24 @@ TIRED      = (0.1, 0.2, 0.4)   # Brian's Brain tired colour (dim)
 OFF = -(GRID - 1) * CELL / 2.0     # leftmost column, so the grid sits centred
 
 # ------------------------------ the rules ------------------------------------
-# A rule answers one question for one cell: "given my state s and my eight
-# neighbours, what am I next?" step() below asks every cell, each generation.
+# A rule answers one question for one cell: "Given my state s and my eight
+# neighbours, what will I be next?" step() asks every cell once per generation.
 
 def life(s, nbrs):
-    # Conway's Game of Life: born next to exactly 3, survive on 2 or 3
+    # Conway's Game of Life: birth beside exactly 3; survival beside 2 or 3
     n = sum(nbrs)
     return 1 if n == 3 or (s and n == 2) else 0
 
 def brain(s, nbrs):
-    # Brian's Brain: firing (1) tires (2), tired rests (0), and a resting
-    # cell ignites beside exactly 2 sparks -- endless travelling waves
+    # Brian's Brain: a firing cell (1) tires (2), then rests (0). A resting
+    # cell beside exactly 2 sparks ignites, sending waves across the grid.
     if s:
         return (s + 1) % 3
     return 1 if sum(1 for v in nbrs if v == 1) == 2 else 0
 
 def cyclic(s, nbrs):
-    # four colours chase in a circle: s is eaten by colour s+1 the moment
-    # one touches it up, down, left or right (those are nbrs 1, 3, 4, 6)
+    # Four colours chase in a circle: s becomes colour s+1 when that colour
+    # touches it above, below, left, or right (nbrs 1, 3, 4, and 6).
     eater = (s + 1) % 4
     return eater if eater in (nbrs[1], nbrs[3], nbrs[4], nbrs[6]) else s
 
@@ -64,7 +66,7 @@ CYCLE_COLOURS = ((1.0, 0.3, 0.2), (0.9, 0.8, 0.2),    # cyclic's four tribes:
 
 
 class Cellular(app.App):
-    """Count frames, step the world every few, paint every living cell."""
+    """Step the tiny world every few frames, then paint the result."""
 
     def __init__(self, config=None):
         super().__init__()
@@ -75,13 +77,17 @@ class Cellular(app.App):
         self.reseed()
 
     def reseed(self):
-        # scatter a fresh random soup; every cell starts at age zero
-        self.cur = [[1 if random.random() < SEED else 0
-                     for _ in range(GRID)] for _ in range(GRID)]
+        # Cyclic needs all four states; Life and Brain begin with a binary soup.
+        if self.rule % len(RULES) == 2:
+            self.cur = [[random.randrange(4) for _ in range(GRID)]
+                        for _ in range(GRID)]
+        else:
+            self.cur = [[1 if random.random() < SEED else 0
+                         for _ in range(GRID)] for _ in range(GRID)]
         self.age = [[0] * GRID for _ in range(GRID)]
 
     def step(self, rule):
-        # % GRID wraps the edges: a glider leaving the right re-enters left
+        # % GRID wraps the edges: a glider leaving the right re-enters left.
         g = self.cur
         nxt = [[0] * GRID for _ in range(GRID)]
         for y in range(GRID):
@@ -107,8 +113,9 @@ class Cellular(app.App):
             b.clear()
             self.reseed()
         if b.get(BUTTON_TYPES["RIGHT"]) or b.get(BUTTON_TYPES["LEFT"]):
+            step = 1 if b.get(BUTTON_TYPES["RIGHT"]) else -1
             b.clear()
-            self.rule = (self.rule + 1) % len(RULES)
+            self.rule = (self.rule + step) % len(RULES)
             self.reseed()
         self.frame += 1
         if self.frame % max(1, STEP_EVERY) == 0:   # max() survives a drag to 0
@@ -123,15 +130,15 @@ class Cellular(app.App):
             top = OFF + y * CELL - CELL / 2
             for x in range(GRID):
                 v = self.cur[y][x]
-                if v == 0:
-                    continue          # empty cells stay black and cost nothing
+                if v == 0 and rule != 2:
+                    continue          # State 0 stays black in Life and Brain.
                 if rule == 0:
                     blush = min(1.0, self.age[y][x] * AGE_TINT)
                     ctx.rgb(LIFE_YOUNG[0] + (LIFE_OLD[0] - LIFE_YOUNG[0]) * blush,
                             LIFE_YOUNG[1] + (LIFE_OLD[1] - LIFE_YOUNG[1]) * blush,
                             LIFE_YOUNG[2] + (LIFE_OLD[2] - LIFE_YOUNG[2]) * blush)
                 elif rule == 1:
-                    c = FIRING if v == 1 else TIRED   # tired = dim
+                    c = FIRING if v == 1 else TIRED   # Tired cells are dim.
                     ctx.rgb(c[0], c[1], c[2])
                 else:
                     c = CYCLE_COLOURS[v % 4]
@@ -148,8 +155,8 @@ class Cellular(app.App):
 __app_export__ = Cellular
 
 # ------------------------------ try this --------------------------------------
-# - in reseed(), swap `1 if random.random() < SEED else 0` for
-#   `random.randrange(4)`, then press RIGHT until "cyclic": spiral storms
-# - in life(), change `n == 3` to `n in (3, 6)` -- a close cousin of
-#   HighLife: the soup suddenly grows lacy, self-copying structures
-# - in brain(), change `== 2` to `== 1`: every lone spark blooms into a ring
+# - In cyclic(), replace the four-neighbour tuple with `nbrs`. Diagonal contact
+#   will count too, weaving the colour chase into tighter storms.
+# - In life(), change `n == 3` to `n in (3, 6)`. This close cousin of HighLife
+#   grows lacy structures that sometimes appear to copy themselves.
+# - In brain(), change `== 2` to `== 1`: every lone spark blooms into a ring.
