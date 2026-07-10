@@ -158,8 +158,10 @@ def display_update(subctx):
     if subctx._ctx in overlay_ctxs:
         overlay_ctxs.remove(subctx._ctx)
         fbp, c = fbm.get_overlay()
-        ctx._wasm.ctx_render_ctx(subctx._ctx, c)
-        ctx._wasm.ctx_destroy(subctx._ctx)
+        try:
+            ctx._wasm.ctx_render_ctx(subctx._ctx, c)
+        finally:
+            ctx._wasm.ctx_destroy(subctx._ctx)
         return
 
     fbp, c = fbm.get()
@@ -167,15 +169,18 @@ def display_update(subctx):
         ctx._wasm.ctx_destroy(subctx._ctx)
         return
 
-    # Always return the (single) framebuffer to the pool: losing it to an
-    # exception would freeze the screen for the rest of the session.
+    # Always destroy the drawlist and return the (single) framebuffer to the
+    # pool: leaking either after a renderer exception eventually freezes the
+    # screen for the rest of the session.
     try:
         ctx._wasm.ctx_render_ctx(subctx._ctx, c)
-        ctx._wasm.ctx_destroy(subctx._ctx)
         fbm.draw(fbp)
         chost.blit(fbm.get_output(fbp)[0])
     finally:
-        fbm.put(fbp, c)
+        try:
+            ctx._wasm.ctx_destroy(subctx._ctx)
+        finally:
+            fbm.put(fbp, c)
 
 
 def get_button_state(left):

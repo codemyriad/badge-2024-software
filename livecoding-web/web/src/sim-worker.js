@@ -38,7 +38,6 @@ function nowMs() {
 
 let screenCtx = null; // OffscreenCanvas 2d context
 let frameCount = 0;
-let lastFps = 0;
 
 // ---------------------------------------------------------------------------
 // ctx.wasm — minimal WASI shim (verified: only clock/environ ever called)
@@ -123,7 +122,7 @@ function makeChost(wasm, pyodideFS) {
     const p = alloc(bytes.length + 1);
     mem().set(bytes, p);
     mem()[p + bytes.length] = 0;
-    return [p, bytes.length + 1];
+    return p;
   }
 
   function readCString(ptr, maxLen = 256) {
@@ -137,20 +136,20 @@ function makeChost(wasm, pyodideFS) {
     e,
 
     parse(ctxPtr, s) {
-      const [p] = writeCString(s);
+      const p = writeCString(s);
       e.ctx_parse(ctxPtr, p);
       e.free(p);
     },
 
     textWidth(ctxPtr, s) {
-      const [p] = writeCString(s);
+      const p = writeCString(s);
       const w = e.ctx_text_width(ctxPtr, p);
       e.free(p);
       return w;
     },
 
     defineTexture(ctxPtr, eid, w, h, stride, fmt, bufPtr) {
-      const [p] = writeCString(eid);
+      const p = writeCString(eid);
       const retEid = alloc(65);
       e.ctx_define_texture(ctxPtr, p, w, h, stride, fmt, bufPtr, retEid);
       const actual = readCString(retEid, 65);
@@ -160,7 +159,7 @@ function makeChost(wasm, pyodideFS) {
     },
 
     drawTexture(ctxPtr, eid, x, y, w, h) {
-      const [p] = writeCString(eid);
+      const p = writeCString(eid);
       e.ctx_draw_texture(ctxPtr, p, x, y, w, h);
       e.free(p);
     },
@@ -190,7 +189,7 @@ function makeChost(wasm, pyodideFS) {
       const eid = this.defineTexture(
         ctxPtr, path, px.iw, px.ih, px.iw * 4, 4 /* RGBA8 */, px.img
       );
-      const [p] = writeCString(eid);
+      const p = writeCString(eid);
       e.ctx_draw_texture(ctxPtr, p, x, y, w, h);
       e.free(p);
     },
@@ -282,11 +281,11 @@ async function boot() {
   preReadyQueue.length = 0;
 
   setInterval(() => {
-    lastFps = frameCount * 2;
+    const fps = frameCount * 2;
     frameCount = 0;
     post({
       type: "stats",
-      fps: lastFps,
+      fps,
       tSec: vclock.vms / 1000,
       paused: vclock.paused,
       speed: vclock.speed,
@@ -316,10 +315,15 @@ function handle(msg) {
       break;
     case "reset":
       try {
-        resetFn();
-        post({ type: "swapped", ok: true, id: null });
+        post({ type: "reset", ok: Boolean(resetFn()) });
       } catch (err) {
-        console.error(err);
+        post({
+          type: "apperror",
+          kind: "reset",
+          message: String(err.message || err),
+          line: null,
+        });
+        post({ type: "reset", ok: false });
       }
       break;
     case "buttons":

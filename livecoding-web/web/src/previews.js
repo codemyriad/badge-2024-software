@@ -19,8 +19,10 @@
 // its bundled image, else the skeleton tile. The CSS paints the image as a
 // circle (the screen disc is the inscribed circle of the square framebuffer).
 
+import { hashText } from "./source.js";
+
 const KEY = "tlp.previews.v1";
-const MAX_PREVIEWS = 60; // prune LRU past this — data URLs add up
+const MAX_PREVIEWS = 60; // prune the oldest captures past this — data URLs add up
 const THUMB = 160; // stored square px: covers the 66x42 card at 2x
 
 const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
@@ -28,16 +30,32 @@ const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
 // Same djb2 as library.js's share-draft keys; previews only need "did the
 // source change", not cryptographic strength.
 export function hashSrc(s) {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(36);
+  return hashText(s);
 }
 
 // --- store -------------------------------------------------------------------
 
 function load() {
   try {
-    return JSON.parse(localStorage.getItem(KEY)) || {};
+    const parsed = JSON.parse(localStorage.getItem(KEY));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const clean = Object.create(null);
+    for (const [key, value] of Object.entries(parsed)) {
+      if (
+        value &&
+        typeof value === "object" &&
+        !Array.isArray(value) &&
+        typeof value.hash === "string" &&
+        typeof value.url === "string"
+      ) {
+        clean[key] = {
+          hash: value.hash,
+          url: value.url,
+          at: Number.isFinite(value.at) ? value.at : 0,
+        };
+      }
+    }
+    return clean;
   } catch {
     return {};
   }
@@ -71,11 +89,12 @@ document.addEventListener("visibilitychange", () => {
 
 function prune() {
   const keys = Object.keys(mem);
-  if (keys.length <= MAX_PREVIEWS) return;
-  keys
+  if (keys.length <= MAX_PREVIEWS) return [];
+  const evicted = keys
     .sort((a, b) => (mem[a].at || 0) - (mem[b].at || 0))
-    .slice(0, keys.length - MAX_PREVIEWS)
-    .forEach((k) => delete mem[k]);
+    .slice(0, keys.length - MAX_PREVIEWS);
+  evicted.forEach((key) => delete mem[key]);
+  return evicted;
 }
 
 export const getUrl = (key) => mem[key]?.url || null;
@@ -146,9 +165,12 @@ function repaintKey(key) {
 
 export function record(key, hash, url) {
   mem[key] = { hash, url, at: Date.now() };
-  prune();
+  const evicted = prune();
   persistSoon();
   repaintKey(key);
+  // Cards already in the DOM otherwise keep painting an evicted data URL until
+  // the gallery is rebuilt, despite the backing cache no longer containing it.
+  evicted.forEach(repaintKey);
 }
 
 export function copyPreview(fromKey, toKey) {
@@ -181,7 +203,8 @@ let captureWorkerBusy = false;
 // skip(item) checked just before each run. Resolves when the queue is done
 // or the worker was declared dead.
 async function runCaptureQueue(items, { speed, settleMs, skip = () => false, onFrame }) {
-  if (captureWorkerBusy || !items.length) return;
+  if (!items.length) return true;
+  if (captureWorkerBusy) return false;
   captureWorkerBusy = true;
 
   const worker = new Worker(new URL(`./sim-worker.js?b=${BUILD}`, import.meta.url), {
@@ -190,43 +213,72 @@ async function runCaptureQueue(items, { speed, settleMs, skip = () => false, onF
   let waiter = null; // {type, id, resolve} — one outstanding wait at a time
   let fatal = false;
 
-  worker.onmessage = (ev) => {
-    const msg = ev.data;
-    if (msg.type === "fatal") fatal = true;
-    if (!waiter || msg.type !== waiter.type) return;
-    if (waiter.id !== null && msg.id !== waiter.id) return;
-    const w = waiter;
+  const failWaiter = () => {
+    fatal = true;
+    if (!waiter) return;
+    const pending = waiter;
     waiter = null;
-    w.resolve(msg);
+    pending.finish(null);
   };
 
-  const waitFor = (type, id = null) =>
+  worker.onmessage = (ev) => {
+    const msg = ev.data;
+    if (
+      msg.type === "fatal" ||
+      (msg.type === "apperror" && (msg.kind === "fatal" || msg.kind === "crash"))
+    ) {
+      failWaiter();
+      return;
+    }
+    if (!waiter || msg.type !== waiter.type) return;
+    if (waiter.id !== null && msg.id !== waiter.id) return;
+    const pending = waiter;
+    waiter = null;
+    pending.finish(msg);
+  };
+  worker.onerror = failWaiter;
+  worker.onmessageerror = failWaiter;
+
+  const waitFor = (type, id = null, timeoutMs) =>
     new Promise((resolve) => {
-      waiter = { type, id, resolve };
+      const timer = setTimeout(() => {
+        if (waiter === pending) waiter = null;
+        resolve(null);
+      }, timeoutMs);
+      const pending = {
+        type,
+        id,
+        finish(value) {
+          clearTimeout(timer);
+          resolve(value);
+        },
+      };
+      waiter = pending;
     });
-  const withTimeout = (promise, ms) =>
-    Promise.race([promise, new Promise((resolve) => setTimeout(() => resolve(null), ms))]);
 
   try {
     const canvas = new OffscreenCanvas(240, 240);
     worker.postMessage({ type: "init", canvas }, [canvas]);
-    if (!(await withTimeout(waitFor("ready"), BOOT_TIMEOUT))) return;
+    if (!(await waitFor("ready", null, BOOT_TIMEOUT))) return false;
     worker.postMessage({ type: "clock", speed });
 
     let swapSeq = 0;
     for (const item of items) {
-      if (fatal || skip(item)) continue;
+      if (fatal) return false;
+      if (skip(item)) continue;
       const id = ++swapSeq;
       worker.postMessage({ type: "swap", src: item.src, id, carry: false });
-      const swapped = await withTimeout(waitFor("swapped", id), ITEM_TIMEOUT);
-      if (!swapped) return; // wedged VM — kill it, don't feed it
+      const swapped = await waitFor("swapped", id, ITEM_TIMEOUT);
+      if (!swapped) return false; // wedged VM — kill it, don't feed it
       if (!swapped.ok) continue; // just a broken script; the VM is fine
       await new Promise((r) => setTimeout(r, settleMs));
+      if (fatal) return false;
       worker.postMessage({ type: "capture" });
-      const captured = await withTimeout(waitFor("captured"), ITEM_TIMEOUT);
-      if (!captured) return;
+      const captured = await waitFor("captured", null, ITEM_TIMEOUT);
+      if (!captured) return false;
       if (captured.bitmap) onFrame(item, captured.bitmap);
     }
+    return true;
   } finally {
     worker.terminate();
     captureWorkerBusy = false;
@@ -264,7 +316,7 @@ export async function renderPreviewPack(items, { size = 240, settleMs = 3000 } =
   const out = {};
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
-  await runCaptureQueue(items, {
+  const ran = await runCaptureQueue(items, {
     speed: 1,
     settleMs,
     onFrame: (item, bitmap) => {
@@ -275,5 +327,6 @@ export async function renderPreviewPack(items, { size = 240, settleMs = 3000 } =
       out[item.id] = canvas.toDataURL("image/png");
     },
   });
+  if (!ran) throw new Error("preview renderer is busy or the simulator stopped responding");
   return out;
 }

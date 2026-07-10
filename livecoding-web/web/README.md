@@ -69,7 +69,7 @@ and wedges the slot on insert; the dialog warns if it sees an older version.
 ## Run it
 
 ```sh
-./build.sh          # needs bash, curl, tar, python3, node >= 20
+./build.sh          # needs bash, curl, tar, python3, node/npm >= 20, sha256sum
 python3 serve.py    # http://localhost:8343/
 ```
 
@@ -121,7 +121,8 @@ and takes effect immediately.
 | `src/sim-worker.js` | the worker: WASI shim, Pyodide boot, `chost` bridge |
 | `src/app.js` | the page: dock + flyout + info chrome, badge, transport, watchdog |
 | `src/editor.js` | CodeMirror 6: scrub, colour swatch, pick-one, bool toggle, error pinning |
-| `src/store.js` | snippet + draft storage, share-link encode, JSON export/import |
+| `src/source.js` | pure source hashing/slimming/size helpers shared by UI + flasher |
+| `src/store.js` | snippet + draft storage, JSON export, legacy share-link decode |
 | `src/library.js` | the gallery cards + snippet toolbar, hash routing, size gauge |
 | `src/previews.js` | thumbnails: bundled demo art, live capture cache, dock tile, pre-gen |
 | `src/flash.js` | the `⚡ flash…` dialog: connect → scan → pick → flash |
@@ -129,7 +130,12 @@ and takes effect immediately.
 | `src/badge-scripts.js` | the Python run on the badge to scan + flash EEPROMs |
 | `src/mpy.js` | `.py → .mpy` via the bundled mpy-cross wasm |
 | `src/mockserial.js` | fake badge for `?mockserial=1` (headless flash QA) |
+| `src/zipfile.js` | dependency-free ZIP writer for snippet backups |
 | `src/float.js` | mobile picture-in-picture badge (draggable, expandable) |
+
+Real-hardware edge cases and recovery notes live in
+[`hardware-notes.md`](hardware-notes.md); the build ships that file alongside
+the editor for field debugging.
 
 Pinned versions: pyodide `314.0.2`, `badge-2024-software`
 `517f12c478ddef7bd86f277bd30c7f0ee6cb1874`, `@pybricks/mpy-cross-v6` `2.0.0`

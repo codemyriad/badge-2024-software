@@ -8,7 +8,7 @@
 //   new      a fresh template (#new). Saving creates the snippet.
 //   shared   code carried entirely in the URL (#gz/<deflate+base64url>).
 //
-// Every debounced edit is autosaved as a draft keyed by what's being edited,
+// Every edit is autosaved immediately as a draft keyed by what's being edited,
 // so closing the tab mid-edit loses nothing: coming back to that demo or
 // snippet restores the draft (with a "restored unsaved edits" note and a
 // revert button).
@@ -20,6 +20,7 @@
 import * as store from "./store.js";
 import * as previews from "./previews.js";
 import { makeZip } from "./zipfile.js";
+import { EEPROM_BUDGET, hashText, slimPython, utf8Length } from "./source.js";
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -84,16 +85,10 @@ __app_export__ = Mine
 
 // A short stable hash so two different share links get two different draft
 // keys (a constant "shared" key would show link A's edits when you open B).
-function hash32(s) {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-  return (h >>> 0).toString(36);
-}
-
 const refKey = (ref) =>
   ref.kind === "demo" ? `demo:${ref.id}`
   : ref.kind === "snippet" ? `snip:${ref.id}`
-  : ref.kind === "shared" ? `shared:${hash32(ref.data)}`
+  : ref.kind === "shared" ? `shared:${hashText(ref.data)}`
   : "new";
 
 const refHash = (ref) =>
@@ -112,89 +107,7 @@ function parseHash(hash, manifest) {
   return null;
 }
 
-// Walk one line of Python and return the triple-quote state at its end, given
-// the state at its start (null, or the active `"""`/`'''` delimiter). Enough
-// of a tokenizer to know when a line is "inside a docstring": it tracks
-// single- and triple-quoted strings and stops at a `#` that starts a comment,
-// so a `#` inside a string is never mistaken for a comment and a `"""` inside
-// a comment never opens a string.
-// Index just past the closing `delim` at or after `from`, honouring `\`
-// escapes, or -1 if the delimiter doesn't close on this line.
-function closeTripleAt(line, from, delim) {
-  let i = from;
-  while (i < line.length) {
-    if (line[i] === "\\") {
-      i += 2;
-      continue;
-    }
-    if (line.slice(i, i + 3) === delim) return i + 3;
-    i++;
-  }
-  return -1;
-}
-
-function scanTriple(line, triple) {
-  let i = 0;
-  if (triple) {
-    const end = closeTripleAt(line, 0, triple);
-    if (end < 0) return triple; // still open at end of line
-    i = end;
-    triple = null;
-  }
-  let quote = null; // active single-line string delimiter
-  while (i < line.length) {
-    const c = line[i];
-    if (quote) {
-      if (c === "\\") i++;
-      else if (c === quote) quote = null;
-      i++;
-      continue;
-    }
-    if (c === "#") return null; // rest of the line is a comment
-    if ((c === '"' || c === "'") && line.slice(i, i + 3) === c + c + c) {
-      const t = c + c + c;
-      const end = closeTripleAt(line, i + 3, t);
-      if (end < 0) return t; // opens a docstring that runs past this line
-      i = end;
-      continue;
-    }
-    if (c === '"' || c === "'") quote = c;
-    i++;
-  }
-  return null;
-}
-
-// Strip full-line comments and blank runs before flashing (they waste EEPROM),
-// like slim() in the badge-side flasher — but correctly skip lines inside a
-// triple-quoted docstring, where a leading "#" is data, not a comment.
-export function slimPython(src) {
-  const out = [];
-  let blank = false;
-  let triple = null;
-  for (const line of src.split("\n")) {
-    if (triple === null && line.trim().startsWith("#")) continue;
-    const wasInString = triple !== null;
-    triple = scanTriple(line, triple);
-    const s = line.trim();
-    if (!s && !wasInString) {
-      if (blank) continue;
-      blank = true;
-    } else {
-      blank = false;
-    }
-    out.push(line.replace(/\s+$/, ""));
-  }
-  return out.join("\n").replace(/^\n+/, "") + "\n";
-}
-
-const utf8len = (s) => new TextEncoder().encode(s).length;
-
-// ~6.5 KB: 15 x 512-byte littlefs blocks minus the superblock pair, minus
-// metadata — measured on real provisioning runs. The flash dialog re-checks
-// the true number on the badge before writing.
-export const EEPROM_BUDGET = 6500;
-
-const slimKb = (src) => `${(utf8len(slimPython(src)) / 1024).toFixed(1)} KB`;
+const slimKb = (src) => `${(utf8Length(slimPython(src)) / 1024).toFixed(1)} KB`;
 
 // Card meta dates read like the design: "today", "yesterday", "3d ago",
 // then "May 20" (with the year once it isn't this one).
@@ -292,7 +205,7 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
   }
 
   function updateSize(src) {
-    const slim = utf8len(slimPython(src));
+    const slim = utf8Length(slimPython(src));
     sizeBadge.textContent = `${(slim / 1024).toFixed(1)} KB`;
     const over = slim > EEPROM_BUDGET;
     const warn = !over && slim > EEPROM_BUDGET * 0.85;
@@ -300,7 +213,7 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
     sizeBadge.classList.toggle("warn", warn);
     sizeBadge.title =
       `${slim} bytes after comments are stripped (as flashed to a hexpansion` +
-      ` EEPROM; ~${EEPROM_BUDGET} fit). Raw: ${utf8len(src)} bytes.` +
+      ` EEPROM; ~${EEPROM_BUDGET} fit). Raw: ${utf8Length(src)} bytes.` +
       (over ? " TOO BIG to flash — trim it." : "");
   }
 
@@ -362,9 +275,8 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
     card.tabIndex = 0;
     card.setAttribute("role", "button");
     card.setAttribute("aria-label", `open ${name}`);
-    const pick = () => {
-      switchTo(ref);
-      onPicked?.();
+    const pick = async () => {
+      if (await switchTo(ref)) onPicked?.();
     };
     card.addEventListener("click", pick);
     card.addEventListener("keydown", (ev) => {
@@ -560,11 +472,11 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
       toast(
         ref.kind === "shared" ? "could not decode that share link" : `${err.message}`
       );
-      if (state.ref) return; // stay where we are
+      if (state.ref) return false; // stay where we are
       ref = { kind: "demo", id: manifest[0].id };
       baseline = await resolveBaseline(ref);
     }
-    if (token !== switchSeq) return; // a newer switch overtook this one
+    if (token !== switchSeq) return false; // a newer switch overtook this one
 
     state.ref = ref;
     state.baseline = baseline;
@@ -595,10 +507,12 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
     updateToolbar();
     onTitle(currentName());
     if (restored) toast("restored unsaved edits — revert to discard");
+    return true;
   }
 
   // --- saving -------------------------------------------------------------------
   function save() {
+    if (!state.ref) return;
     const code = getCode();
     const { ref } = state;
     if (ref.kind === "snippet") {
@@ -713,7 +627,9 @@ export async function initLibrary({ setCode, getCode, onTitle, onPicked, onFlash
     a.href = URL.createObjectURL(blob);
     a.download = filename;
     a.click();
-    URL.revokeObjectURL(a.href);
+    // Firefox may not have consumed the object URL by the time click() returns.
+    // Revoke on the next task instead of intermittently cancelling the download.
+    setTimeout(() => URL.revokeObjectURL(a.href), 0);
   }
 
   $("#menu-download").addEventListener("click", () => {

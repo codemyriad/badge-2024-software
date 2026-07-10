@@ -7,7 +7,8 @@
 # Everything is served same-origin; the built site has zero runtime
 # dependencies on any CDN.
 #
-# Usage:  ./build.sh          (needs: bash, curl, tar, python3, node >= 20)
+# Usage:  ./build.sh          (needs: bash, curl, tar, python3, node/npm >= 20,
+#                              sha256sum)
 
 set -euo pipefail
 
@@ -22,8 +23,27 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 DEMOS_DIR="$(dirname "$HERE")"
 CACHE="$HERE/.cache"
 DIST="${OUT_DIR:-$HERE/dist}"
+# Later build stages cd to HERE. Resolve custom relative paths now so every
+# stage writes to the same directory and the ownership guard sees its real path.
+DIST="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$DIST")"
 
-mkdir -p "$CACHE" "$DIST"
+mkdir -p "$CACHE"
+if [[ -z "$DIST" || "$DIST" == "/" || "$DIST" == "$HERE" || "$DIST" == "$CACHE" ]]; then
+  echo "refusing unsafe output directory: $DIST" >&2
+  exit 2
+fi
+# dist is a build artifact, not an incremental cache. Recreate it so files
+# removed or renamed in src cannot survive into a later deployment. The default
+# path is owned by this build. A custom existing directory must carry our marker
+# before we recursively replace it, so an OUT_DIR typo cannot erase user data.
+BUILD_MARKER="$DIST/.tildagon-playground-build"
+if [[ -e "$DIST" && "$DIST" != "$HERE/dist" && ! -f "$BUILD_MARKER" ]]; then
+  echo "refusing to replace unowned OUT_DIR (marker missing): $DIST" >&2
+  exit 2
+fi
+rm -rf -- "$DIST"
+mkdir -p "$DIST"
+touch "$BUILD_MARKER"
 
 # --- 1. pyodide --------------------------------------------------------------
 PYO_TGZ="$CACHE/pyodide-$PYODIDE_VERSION.tgz"
@@ -136,7 +156,7 @@ for name in os.listdir(demos_dir):
         n, title, blurb = 999, name, ""
     shutil.copy(app, os.path.join(out, f"{name}.py"))
     # Bundled gallery thumbnail: an emulator-captured frame, committed next
-    # to the demo (regenerate via renderPreviewPack — see src/README).
+    # to the demo (regenerate via renderPreviewPack — see web/README.md).
     preview = os.path.join(demos_dir, name, "preview.png")
     if os.path.isfile(preview):
         shutil.copy(preview, os.path.join(out, f"{name}.png"))
@@ -215,11 +235,9 @@ echo ">> bundling editor + app (esbuild)"
 cd "$HERE"
 # npm ci installs the exact tree from the committed package-lock.json and
 # verifies every package against its integrity hash (fails loudly on drift),
-# rather than silently re-resolving — reproducible builds + supply-chain guard.
-if [ ! -x node_modules/.bin/esbuild ]; then
-  npm ci --no-audit --no-fund
-fi
-BUILD_ID="$(date +%s)"
+# rather than silently accepting a stale node_modules tree.
+npm ci --no-audit --no-fund
+BUILD_ID="$(python3 -c 'import time; print(time.time_ns())')"
 node_modules/.bin/esbuild src/app.js --bundle --format=esm --minify --target=es2020 \
   --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/app.js"
 node_modules/.bin/esbuild src/sim-worker.js --bundle --format=esm --minify --target=es2020 \
@@ -240,7 +258,8 @@ MPY_SRC="$CACHE/mpy-cross-src"
 rm -rf "$MPY_SRC"
 mkdir -p "$MPY_SRC"
 tar -xzf "$MPY_TGZ" -C "$MPY_SRC" --strip-components=1 \
-  package/build/index.js package/build/mpy-cross-v6.js package/build/mpy-cross-v6.wasm package/LICENSE
+  package/package.json package/build/index.js package/build/mpy-cross-v6.js \
+  package/build/mpy-cross-v6.wasm package/LICENSE
 mkdir -p "$DIST/mpy-cross"
 node_modules/.bin/esbuild "$MPY_SRC/build/index.js" --bundle --format=esm --minify \
   --platform=browser --target=es2020 --external:fs --external:path \

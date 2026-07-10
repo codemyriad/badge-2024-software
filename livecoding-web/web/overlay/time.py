@@ -16,9 +16,10 @@ import chost
 
 
 def sleep_ms(ms):
-    # Blocking sleeps would freeze the browser tab; nothing on the playground's
-    # code path calls this (it exists for API compatibility only).
-    pass
+    # Match MicroPython/upstream simulator semantics. This blocks only the
+    # worker, never the editor UI; the page watchdog can still replace a worker
+    # if user code sleeps for an unreasonable amount of time.
+    _time.sleep(ms * 0.001)
 
 
 def ticks_ms():

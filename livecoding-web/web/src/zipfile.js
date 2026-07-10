@@ -1,15 +1,12 @@
-// zipfile.js — a minimal ZIP writer + reader, no dependencies.
+// zipfile.js — a minimal ZIP writer, no dependencies.
 //
 // The snippet backup wants to be a real .zip of .py files (open it anywhere,
 // grab one file, mail it around) — but pulling in a zip library for that is
 // silly when the format's happy path is this small. Writer emits STORED
 // (uncompressed) entries — Python sources are a few KB, and a backup that
-// needs no inflate code to read beats saving bytes. Reader walks the central
-// directory and handles STORED plus DEFLATE (via the browser-native
-// DecompressionStream), so foreign zips work too.
+// needs no compression machinery to create beats saving a few bytes.
 
 const te = new TextEncoder();
-const td = new TextDecoder();
 
 let CRC_TABLE = null;
 function crc32(bytes) {
@@ -93,54 +90,4 @@ export function makeZip(files) {
   chunks.push(new Uint8Array(end.buffer));
 
   return new Blob(chunks, { type: "application/zip" });
-}
-
-// ArrayBuffer -> [{name, text}]. STORED + DEFLATE entries only.
-export async function readZip(buf) {
-  const dv = new DataView(buf);
-  const u8 = new Uint8Array(buf);
-
-  // End-of-central-directory: scan back past a possible trailing comment.
-  let eocd = -1;
-  const stop = Math.max(0, buf.byteLength - 22 - 65535);
-  for (let i = buf.byteLength - 22; i >= stop; i--) {
-    if (dv.getUint32(i, true) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) throw new Error("not a zip file");
-
-  const count = dv.getUint16(eocd + 10, true);
-  let p = dv.getUint32(eocd + 16, true);
-  const out = [];
-  for (let i = 0; i < count; i++) {
-    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("bad zip directory");
-    const method = dv.getUint16(p + 10, true);
-    const csize = dv.getUint32(p + 20, true);
-    const nameLen = dv.getUint16(p + 28, true);
-    const extraLen = dv.getUint16(p + 30, true);
-    const commentLen = dv.getUint16(p + 32, true);
-    const lho = dv.getUint32(p + 42, true);
-    const name = td.decode(u8.subarray(p + 46, p + 46 + nameLen));
-    // sizes of name/extra in the LOCAL header can differ from the central one
-    const dataStart =
-      lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
-    const comp = u8.slice(dataStart, dataStart + csize);
-    let raw;
-    if (method === 0) {
-      raw = comp;
-    } else if (method === 8) {
-      raw = new Uint8Array(
-        await new Response(
-          new Blob([comp]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
-        ).arrayBuffer()
-      );
-    } else {
-      throw new Error(`unsupported zip compression method ${method}`);
-    }
-    out.push({ name, text: td.decode(raw) });
-    p += 46 + nameLen + extraLen + commentLen;
-  }
-  return out;
 }

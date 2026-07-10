@@ -33,6 +33,22 @@ import {setDiagnostics, lintGutter} from "@codemirror/lint";
 function numberTokenAt(state, pos) {
   const tree = syntaxTree(state);
   let node = tree.resolveInner(pos, 1);
+  // The decoration spans a unary minus as well as the Number node. Resolving a
+  // pointer on the minus itself returns ArithOp, so explicitly recover the
+  // sibling Number instead of making half of a negative literal non-draggable.
+  if (
+    node.name === "ArithOp" &&
+    state.sliceDoc(node.from, node.to) === "-" &&
+    node.parent?.name === "UnaryExpression"
+  ) {
+    const number = node.parent.getChild("Number");
+    if (number) {
+      const text = state.sliceDoc(node.parent.from, number.to);
+      if (/^-?\d+(\.\d+)?$/.test(text)) {
+        return { from: node.parent.from, to: number.to, text };
+      }
+    }
+  }
   if (node.name !== "Number") node = tree.resolveInner(pos, -1);
   if (node.name !== "Number") return null;
   let {from, to} = node;
@@ -83,7 +99,9 @@ const scrubHighlighter = ViewPlugin.fromClass(class {
         enter(node) {
           if (node.name === "Number") {
             const tok = numberTokenAt(view.state, node.from);
-            if (tok) marks.push(scrubMark.range(tok.from, tok.to));
+            if (tok && !isColorLiteral(view.state, tok)) {
+              marks.push(scrubMark.range(tok.from, tok.to));
+            }
           }
         },
       });
@@ -345,7 +363,7 @@ const scrubDragHandler = EditorView.domEventHandlers({
     const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
     if (pos == null) return false;
     const tok = numberTokenAt(view.state, pos);
-    if (!tok) return false;
+    if (!tok || isColorLiteral(view.state, tok)) return false;
 
     // Mobile: a tap (not a scroll) on a number opens its slider. Re-resolve
     // the token when the finger lifts so a slightly-off tap still counts.
@@ -353,9 +371,12 @@ const scrubDragHandler = EditorView.domEventHandlers({
       const sx = event.clientX;
       const sy = event.clientY;
       const from = tok.from;
+      const pointerId = event.pointerId;
       const onUp = (e) => {
+        if (e.pointerId !== pointerId) return;
         window.removeEventListener("pointerup", onUp, true);
         window.removeEventListener("pointercancel", onUp, true);
+        if (e.type === "pointercancel") return;
         if (e.pointerType && e.pointerType !== "touch") return;
         if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) return; // a scroll
         const p = view.posAtCoords({ x: e.clientX, y: e.clientY });
@@ -376,6 +397,7 @@ const scrubDragHandler = EditorView.domEventHandlers({
     }
     const range = rangeForToken(view.state, tok); // clamp the drag if annotated
     const startX = event.clientX;
+    const pointerId = event.pointerId;
     const original = tok.text;
     const { decimals, step } = stepInfo(original);
     const startValue = parseFloat(original);
@@ -395,6 +417,7 @@ const scrubDragHandler = EditorView.domEventHandlers({
       view.state.sliceDoc(from, from + currentText.length) !== currentText;
 
     const onMove = (e) => {
+      if (e.pointerId !== pointerId) return;
       const dx = e.clientX - startX;
       if (!moved && Math.abs(dx) < 3) return; // click vs drag threshold
       moved = true;
@@ -415,7 +438,8 @@ const scrubDragHandler = EditorView.domEventHandlers({
       currentText = text;
     };
 
-    const onUp = () => {
+    const onUp = (e) => {
+      if (e.pointerId !== pointerId) return;
       teardown();
       if (!moved) {
         view.dispatch({ selection: { anchor: pos } });
@@ -442,7 +466,7 @@ const scrubDragHandler = EditorView.domEventHandlers({
   },
 });
 
-export const scrubbableNumbers = [scrubHighlighter, scrubTheme, scrubDragHandler];
+const scrubbableNumbers = [scrubHighlighter, scrubTheme, scrubDragHandler];
 
 // ---------------------------------------------------------------------------
 // 1b. Colour swatches
@@ -519,7 +543,14 @@ class SwatchWidget extends WidgetType {
   }
 
   eq(other) {
-    return other.hex === this.hex && other.nums[0].from === this.nums[0].from;
+    return (
+      other.hex === this.hex &&
+      other.nums.length === this.nums.length &&
+      other.nums.every((number, i) => {
+        const mine = this.nums[i];
+        return number.from === mine.from && number.to === mine.to && number.text === mine.text;
+      })
+    );
   }
 
   toDOM(view) {
@@ -531,6 +562,7 @@ class SwatchWidget extends WidgetType {
     // fire on a tiny inline widget, and it wouldn't carry the user-activation
     // the native colour picker needs. pointerdown covers mouse + touch + pen.
     el.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
       openPicker(view, el, this.hex, this.nums);
@@ -649,7 +681,7 @@ const swatchTheme = EditorView.baseTheme({
   },
 });
 
-export const colorSwatches = [swatchPlugin, swatchTheme];
+const colorSwatches = [swatchPlugin, swatchTheme];
 
 // ---------------------------------------------------------------------------
 // 1c. Pick-one groups — "comment/uncomment to switch", made clickable
@@ -714,6 +746,7 @@ class PickWidget extends WidgetType {
     el.textContent = (this.active ? "◉ " : "○ ") + this.label;
     el.title = this.active ? "running — tap another to switch" : `tap to run: ${this.label}`;
     el.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
       pickChoice(view, this.lineNo);
@@ -809,7 +842,7 @@ const pickTheme = EditorView.baseTheme({
   },
 });
 
-export const pickGroups = [pickPlugin, pickTheme];
+const pickGroups = [pickPlugin, pickTheme];
 
 // ---------------------------------------------------------------------------
 // 1d. Boolean toggles — click a `FLAG = True/False` constant to flip it.
@@ -857,6 +890,7 @@ const boolHighlighter = ViewPlugin.fromClass(
 
 const boolClick = EditorView.domEventHandlers({
   pointerdown(event, view) {
+    if (event.button !== 0) return false;
     const target = event.target;
     if (!(target instanceof HTMLElement) || !target.classList.contains("cm-bool")) return false;
     const pos = view.posAtDOM(target);
@@ -883,7 +917,7 @@ const boolTheme = EditorView.baseTheme({
   },
 });
 
-export const boolToggles = [boolHighlighter, boolClick, boolTheme];
+const boolToggles = [boolHighlighter, boolClick, boolTheme];
 
 // ---------------------------------------------------------------------------
 // 1e. Badge-aware autocomplete
@@ -969,25 +1003,45 @@ const mathOptions = MATH_MEMBERS.map((m) => ({
   type: /^(pi|tau|e|inf|nan)$/.test(m) ? "constant" : "function",
 }));
 
-function badgeCompletions(context) {
+export function badgeCompletions(context) {
   const line = context.state.doc.lineAt(context.pos);
   const before = context.state.sliceDoc(line.from, context.pos);
   const word = /\w*$/.exec(before)[0];
   const from = context.pos - word.length;
   if (from === context.pos && !context.explicit && !/[.["']$/.test(before)) return null;
 
+  const syntax = syntaxTree(context.state).resolveInner(
+    Math.max(0, context.pos - 1),
+    -1,
+  );
+  const inComment = syntax?.name === "Comment";
+  const inString = Boolean(syntax && /String/.test(syntax.name));
+  if (inComment) return null;
+
   // ctx.<member>, including chained calls (drawing methods return self):
   // ctx.rgb(1, 0, 0).arc(0, 0, 40, 0, TAU, True).<cursor>
-  if (
+  if (!inString && (
     /(?:^|[^.\w])ctx\s*\.\s*\w*$/.test(before) ||
     /(?:^|[^.\w])ctx\b[^;#]*\)\s*\.\s*\w*$/.test(before)
-  ) {
+  )) {
     return { from, options: ctxOptions, validFor: /^\w*$/ };
   }
 
   // BUTTON_TYPES["<name>"] — complete the key and close the bracket.
   const bt = /BUTTON_TYPES\s*\[\s*(["']?)(\w*)$/.exec(before);
   if (bt) {
+    // The cursor is expected to be inside the key string, but BUTTON_TYPES
+    // itself must be code. This rejects prose such as
+    // "BUTTON_TYPES[\"CONF..." without disabling the useful completion.
+    let symbol = syntaxTree(context.state).resolveInner(line.from + bt.index + 1, 1);
+    let symbolIsCode = true;
+    for (; symbol; symbol = symbol.parent) {
+      if (symbol.name === "Comment" || /String/.test(symbol.name)) {
+        symbolIsCode = false;
+        break;
+      }
+    }
+    if (!symbolIsCode) return null;
     const quote = bt[1];
     return {
       from,
@@ -999,6 +1053,8 @@ function badgeCompletions(context) {
       validFor: /^\w*$/,
     };
   }
+
+  if (inString) return null;
 
   if (/(?:^|[^.\w])math\s*\.\s*\w*$/.test(before)) {
     return { from, options: mathOptions, validFor: /^\w*$/ };
@@ -1103,39 +1159,60 @@ const playgroundHighlight = HighlightStyle.define([
 // 3. Editor construction + live-run plumbing
 // ---------------------------------------------------------------------------
 
-export function createEditor({parent, doc, onChange, debounceMs = 200}) {
+const editorConfigs = new WeakMap();
+
+export function createEditor({
+  parent,
+  doc,
+  onChange,
+  onRun = onChange,
+  debounceMs = 200,
+}) {
   let timer = null;
+  const scheduleRun = (source, delay) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => onRun(source), delay);
+  };
+  const extensions = [
+    basicSetup,
+    python(),
+    badgeAutocomplete,
+    // Tab indents (Shift-Tab dedents) instead of moving focus — this is
+    // a code editor; Esc then Tab still escapes for keyboard users.
+    keymap.of([indentWithTab]),
+    playgroundTheme,
+    syntaxHighlighting(playgroundHighlight),
+    lintGutter(),
+    scrubbableNumbers,
+    colorSwatches,
+    pickGroups,
+    boolToggles,
+    EditorView.updateListener.of((update) => {
+      if (!update.docChanged) return;
+      const source = update.state.doc.toString();
+      // Persistence and dirty tracking must be synchronous. A separate debounce
+      // is only appropriate for the expensive emulator swap; otherwise a quick
+      // document switch or tab close can discard the last keystrokes.
+      onChange(source);
+      const isDirect = update.transactions.some(
+        (tr) => tr.isUserEvent("input.scrub") || tr.isUserEvent("input.pick"));
+      scheduleRun(source, isDirect ? 33 : debounceMs);
+    }),
+  ];
   const view = new EditorView({
     parent,
     state: EditorState.create({
       doc,
-      extensions: [
-        basicSetup,
-        python(),
-        badgeAutocomplete,
-        // Tab indents (Shift-Tab dedents) instead of moving focus — this is
-        // a code editor; Esc then Tab still escapes for keyboard users.
-        keymap.of([indentWithTab]),
-        playgroundTheme,
-        syntaxHighlighting(playgroundHighlight),
-        lintGutter(),
-        scrubbableNumbers,
-        colorSwatches,
-        pickGroups,
-        boolToggles,
-        EditorView.updateListener.of((update) => {
-          if (!update.docChanged) return;
-          // Direct manipulation (scrub, pick-a-choice, toggle) wants
-          // near-immediate feedback; typing gets debounced.
-          const isDirect = update.transactions.some(
-            (tr) => tr.isUserEvent("input.scrub") || tr.isUserEvent("input.pick"));
-          clearTimeout(timer);
-          timer = setTimeout(
-            () => onChange(update.state.doc.toString()),
-            isDirect ? 33 : debounceMs);
-        }),
-      ],
+      extensions,
     }),
+  });
+  editorConfigs.set(view, {
+    extensions,
+    cancelPending: () => clearTimeout(timer),
+    documentLoaded(source) {
+      onChange(source);
+      onRun(source);
+    },
   });
   return view;
 }
@@ -1157,12 +1234,23 @@ export function clearRuntimeError(view) {
   view.dispatch(setDiagnostics(view.state, []));
 }
 
-// Replace the whole document (demo switching). One transaction, undoable.
+// Load a different logical document. A fresh EditorState deliberately resets
+// undo/redo: allowing Ctrl+Z to cross a snippet boundary restores the previous
+// script's text while the library still attributes it to the new script.
 export function replaceDoc(view, text) {
-  view.dispatch({
-    changes: {from: 0, to: view.state.doc.length, insert: text},
-    selection: {anchor: 0},
-    scrollIntoView: true,
-    userEvent: "input.replace",
-  });
+  closeActiveSlider();
+  const config = editorConfigs.get(view);
+  if (!config) {
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+      selection: { anchor: 0 },
+      scrollIntoView: true,
+      annotations: Transaction.addToHistory.of(false),
+      userEvent: "input.replace",
+    });
+    return;
+  }
+  config.cancelPending();
+  view.setState(EditorState.create({ doc: text, extensions: config.extensions }));
+  config.documentLoaded(text);
 }
