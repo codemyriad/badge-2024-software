@@ -6,8 +6,9 @@
 #   this animation. Here, each blob is a stack of translucent discs: small and
 #   bright at the core, broad and faint at the edge. Colour builds up wherever
 #   those discs overlap. When two blobs draw close, their halos form a bright
-#   bridge and your eye completes the illusion of liquid merging.
-#   Slightly different orbits keep the blobs drifting apart and meeting again.
+#   bridge and your eye completes the illusion of liquid merging. AXIS_PACE
+#   shapes every orbit; SCATTER gives each blob a slightly different rhythm, so
+#   they keep drifting apart and meeting again.
 #
 # Credits:   Jim Blinn invented metaballs for Carl Sagan's Cosmos --
 #            https://en.wikipedia.org/wiki/Metaballs
@@ -31,6 +32,9 @@ SIZE    = 46     # blob radius in px; try 65 for one large glob 0<n<100
 LAYERS  = 5      # discs per blob; try 2 for flat discs or 8 for silky light 1<n<12
 HAZE    = 0.12   # base halo alpha; try 0.30 for a foggy glow 0<n<1
 GLOW    = 0.26   # extra core alpha; try 0.45 for hot centres 0<n<1
+AXIS_PACE = (0.6, 0.5)  # horizontal and vertical tempo 0<a<2 0<b<2
+SCATTER = (0.12, 0.10)  # extra tempo per blob; (0, 0) flies in formation 0<a<1 0<b<1
+Y_SCALE = 0.9    # orbit height-to-width ratio; 0.3 skims the horizon 0<n<2
 PALETTE = ((1.0, 0.3, 0.3), (0.3, 0.6, 1.0), (0.4, 1.0, 0.5),
            (1.0, 0.8, 0.2), (0.9, 0.4, 1.0))   # one colour per blob
 
@@ -83,10 +87,10 @@ class Metaballs(app.App):
             start = k * (TAU / self.count)
             # ...then let every orbit breathe in and out on its own rhythm.
             orbit = ORBIT + SWAY * math.sin(t * 0.5 + k)
-            # The 0.12 and 0.1 offsets give each blob a different tempo. Move
-            # them towards 0 for neat formation flying, or higher to scatter.
-            x = math.cos(t * (0.6 + 0.12 * k) + start) * orbit
-            y = math.sin(t * (0.5 + 0.1 * k) + start) * orbit * 0.9
+            # SCATTER adds a little more tempo for each successive blob.
+            x = math.cos(t * (AXIS_PACE[0] + SCATTER[0] * k) + start) * orbit
+            y = (math.sin(t * (AXIS_PACE[1] + SCATTER[1] * k) + start)
+                 * orbit * Y_SCALE)
             draw_blob(ctx, x, y, PALETTE[k % len(PALETTE)])
         ctx.restore()
 
@@ -94,9 +98,9 @@ class Metaballs(app.App):
 __app_export__ = Metaballs
 
 # ------------------------------ try this --------------------------------------
-# - Raise SWAY to 60. The blobs dive through the middle and flare into one
-#   white-hot blaze whenever their paths cross.
 # - Set LAYERS to 1 and the liquid becomes a handful of flat circles. The whole
 #   illusion lives in those layers of fading light.
-# - Lower the 0.9 at the end of the y line to 0.3. The dance flattens into a
-#   shallow band, like glowing creatures gathered on the horizon.
+# - Set SCATTER to (0.0, 0.0) for stately formation flying, then raise its two
+#   numbers and watch the dancers peel away from one another.
+# - Lower Y_SCALE to 0.3. The dance flattens into a shallow band, like glowing
+#   creatures gathered on the horizon.

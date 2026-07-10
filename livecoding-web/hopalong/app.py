@@ -35,6 +35,8 @@ SPIN = 0.15       # cloud rotation speed; -0.15 reverses, 0.6 whirls -1<n<1
 ZOOM = 7.0        # base pixels per maths unit; presets scale this too 0<n<20
 DOT = 1.6         # size of each spot; try 3.0 for chunky stars 0<n<6
 HUE_DRIFT = 0.1   # colour cycling speed; 0.6 makes a disco 0<n<1
+HUE_STEP = 0.0006 # hue change between consecutive hops; 0 is one colour -0.01<n<0.01
+OLD_ALPHA = 0.25  # opacity of the oldest spots; 0 is misty, 1 keeps every spot 0<n<1
 
 # ------------------------------- the hop -------------------------------------
 
@@ -50,7 +52,7 @@ def hop(x, y, a, b, c):
 
 def rainbow(h):
     # Turn a number into a colour around the wheel; only its fraction matters.
-    h = h - int(h)
+    h = h % 1.0
     i = int(h * 6)           # which sixth of the wheel we are in
     f = h * 6 - i            # how far into that sixth
     q = 1.0 - f
@@ -128,8 +130,9 @@ class Hopalong(app.App):
             y = py * scale
             if x < -118 or x > 118 or y < -118 or y > 118:
                 continue                     # Skip points beyond the glass.
-            r, g, b = rainbow(base + idx * 0.0006)  # Consecutive hops get nearby hues.
-            ctx.rgba(r, g, b, 0.25 + 0.75 * (idx / n))  # Newest spots glow.
+            r, g, b = rainbow(base + idx * HUE_STEP)
+            alpha = OLD_ALPHA + (1.0 - OLD_ALPHA) * (idx / n)
+            ctx.rgba(r, g, b, alpha)          # Newest spots glow brightest.
             ctx.rectangle(x, y, DOT, DOT).fill()
         ctx.restore()
 
@@ -139,6 +142,7 @@ __app_export__ = Hopalong
 # ------------------------------ try this --------------------------------------
 # - Ease the first preset's 0.35 towards 1.0 in tiny steps. At every stop, the
 #   creature melts and grows into a new shape.
-# - Set SPIN to 0.0 and ZOOM to 12.0 for a still, close-up portrait.
+# - Set HUE_STEP to 0.006 and OLD_ALPHA to 0.05. Rainbow bands ripple through a
+#   trail whose oldest landings dissolve almost completely into mist.
 # - Add (1.1, 0.5, 1.0, 2.5) to the end of PRESETS, then choose it with RIGHT.
 #   This gentle creature stays almost entirely on the glass.

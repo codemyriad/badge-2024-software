@@ -29,14 +29,16 @@ DOT_MIN = 9                 # dark LED dot radius; try 4 0<n<20
 DOT_GROW = 6                # extra radius at full brightness; try 14 (blobby) 0<n<20
 PULSE_RATE = 3.0            # pulse speed in radians/sec; calm it to 1.0 0<n<6
 PULSE_TWIST = 0.0           # phase twist per LED; try 0.5 for a chasing wave 0<n<2
+PULSE_LOW = 0.15            # dimmest point of each pulse; 0.8 barely shimmers 0<n<1
 SPIN = 0.2                  # rainbow turns/sec; try -0.2 to reverse -1<n<1
+RAINBOW_TURNS = 1.0         # colour-wheel laps around the ring; try 2.0 for stripes 0<n<4
 COMET = (1.0, 0.6, 0.1)     # comet colour (amber); icy: (0.2, 0.6, 1.0)
 PULSE = (0.1, 1.0, 1.0)     # pulse colour (teal); warm: (1.0, 0.4, 0.1)
 
 
 def hue(h):
-    # Walk 0..1 around the colour wheel: red -> yellow -> green -> blue -> red.
-    h = h - int(h)
+    # Walk 0..1 around the six edges of the colour wheel, then wrap back to red.
+    h = h % 1.0
     i = int(h * 6)
     f = h * 6 - i
     q = 1.0 - f
@@ -101,10 +103,12 @@ class Ledring(app.App):
             elif self.mode == 1:                      # pulse
                 # Every LED breathes together; raise PULSE_TWIST to make a wave.
                 wave = math.sin(t * PULSE_RATE - i * PULSE_TWIST)
-                f = 0.15 + 0.85 * (0.5 + 0.5 * wave)
+                f = PULSE_LOW + (1.0 - PULSE_LOW) * (0.5 + 0.5 * wave)
                 out.append((PULSE[0] * f, PULSE[1] * f, PULSE[2] * f))
             else:                                     # rainbow
-                out.append(hue(i / 12.0 + t * SPIN))  # Each LED is 1/12 turn further.
+                # RAINBOW_TURNS decides how many colour-wheel laps fit around.
+                h = i / 12.0 * RAINBOW_TURNS + t * SPIN
+                out.append(hue(h))
         return out, head
 
     def draw(self, ctx):
@@ -140,8 +144,9 @@ class Ledring(app.App):
 __app_export__ = Ledring
 
 # ------------------------------ try this --------------------------------------
-# - In pulse mode, raise PULSE_TWIST from 0.0 towards 0.5. The shared heartbeat
-#   unfurls into a wave chasing itself around the ring.
-# - Set TAIL to 12.0: the whole ring glows and the comet becomes a soft tide.
+# - In pulse mode, raise PULSE_TWIST towards 0.5 and PULSE_LOW towards 0.6. A
+#   gentle wave chases itself around the ring without ever going dark.
+# - In rainbow mode, set RAINBOW_TURNS to 2.0: two complete rainbows wrap around
+#   the LEDs. Set SPIN negative and both bands flow backwards.
 # - In comet mode, make SPEED negative (-1.6). Comet, pointer, and LEDs all
 #   reverse together because all three read the same clock.

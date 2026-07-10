@@ -3,12 +3,11 @@
 #
 # HOW IT WORKS
 #   The grid is a tiny world. A few times a second, every cell checks its eight
-#   neighbours and the current rule chooses what happens next. In LIFE, a cell
-#   is born beside exactly 3 live neighbours and survives with 2 or 3; older
-#   survivors slowly blush red. In BRAIN, sparks fade into resting cells, and
-#   resting cells ignite beside exactly 2 sparks. In CYCLIC, four colours chase
-#   one another around a loop. Nothing directs them, yet intricate patterns
-#   organise themselves.
+#   neighbours and the current rule chooses what happens next. LIFE_BIRTH and
+#   LIFE_SURVIVAL hold Life's recipe; older survivors slowly blush red. In
+#   BRAIN, sparks fade into resting cells, and BRAIN_BIRTH decides when a resting
+#   cell ignites. In CYCLIC, the colours chase one another around a loop. Nothing
+#   directs them, yet intricate patterns organise themselves.
 #
 # See also:  Conway's Game of Life -- https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life
 #            Brian's Brain -- https://en.wikipedia.org/wiki/Brian%27s_Brain
@@ -30,10 +29,16 @@ STEP_EVERY = 3     # frames per generation; 1 races, 8 crawls 0<n<16
 SEED       = 0.32  # fraction alive on reseed; 0.1 lonely, 0.6 mobbed 0<n<1
 GAP        = 0.6   # grout between cells; 0.0 fuses, 3.0 makes beads 0<n<5
 AGE_TINT   = 0.1   # how fast Life survivors blush red; try 0.5 0<n<1
+LIFE_BIRTH = (3,)  # live-neighbour counts that create a cell; try (3, 6) 0<n<8
+LIFE_SURVIVAL = (2, 3)  # counts that keep a cell alive; try (1, 2, 3) 0<a<8 0<b<8
+BRAIN_BIRTH = 2    # nearby sparks needed to ignite a resting cell 0<n<8
+CYCLE_DIAGONALS = False  # True lets the colour chase cross corners
 LIFE_YOUNG = (0.2, 1.0, 0.3)   # Life cell, freshly born (green)
 LIFE_OLD   = (1.0, 0.4, 0.3)   # Life cell, old survivor (red blush)
 FIRING     = (0.4, 0.8, 1.0)   # Brian's Brain spark colour (electric blue)
 TIRED      = (0.1, 0.2, 0.4)   # Brian's Brain tired colour (dim)
+CYCLE_COLOURS = ((1.0, 0.3, 0.2), (0.9, 0.8, 0.2),  # cyclic tribes:
+                 (0.2, 0.8, 0.5), (0.3, 0.4, 1.0))  # red, yellow, green, blue
 
 OFF = -(GRID - 1) * CELL / 2.0     # leftmost column, so the grid sits centred
 
@@ -42,27 +47,25 @@ OFF = -(GRID - 1) * CELL / 2.0     # leftmost column, so the grid sits centred
 # neighbours, what will I be next?" step() asks every cell once per generation.
 
 def life(s, nbrs):
-    # Conway's Game of Life: birth beside exactly 3; survival beside 2 or 3
+    # Conway's Game of Life: the two neighbour-count recipes are above.
     n = sum(nbrs)
-    return 1 if n == 3 or (s and n == 2) else 0
+    return 1 if n in LIFE_BIRTH or (s and n in LIFE_SURVIVAL) else 0
 
 def brain(s, nbrs):
-    # Brian's Brain: a firing cell (1) tires (2), then rests (0). A resting
-    # cell beside exactly 2 sparks ignites, sending waves across the grid.
+    # Brian's Brain: a firing cell (1) tires (2), then rests (0). BRAIN_BIRTH is
+    # the exact number of neighbouring sparks that wakes a resting cell.
     if s:
         return (s + 1) % 3
-    return 1 if sum(1 for v in nbrs if v == 1) == 2 else 0
+    return 1 if sum(1 for v in nbrs if v == 1) == BRAIN_BIRTH else 0
 
 def cyclic(s, nbrs):
-    # Four colours chase in a circle: s becomes colour s+1 when that colour
-    # touches it above, below, left, or right (nbrs 1, 3, 4, and 6).
-    eater = (s + 1) % 4
-    return eater if eater in (nbrs[1], nbrs[3], nbrs[4], nbrs[6]) else s
+    # Each colour becomes the next when that colour touches it. Corners can count.
+    eater = (s + 1) % len(CYCLE_COLOURS)
+    touching = nbrs if CYCLE_DIAGONALS else (nbrs[1], nbrs[3], nbrs[4], nbrs[6])
+    return eater if eater in touching else s
 
 RULES = (life, brain, cyclic)
 NAMES = ("life", "brain", "cyclic")
-CYCLE_COLOURS = ((1.0, 0.3, 0.2), (0.9, 0.8, 0.2),    # cyclic's four tribes:
-                 (0.2, 0.8, 0.5), (0.3, 0.4, 1.0))    # red yellow green blue
 
 
 class Cellular(app.App):
@@ -76,15 +79,19 @@ class Cellular(app.App):
         self.frame = 0     # frames seen -- a generation every STEP_EVERY
         self.reseed()
 
+    # Preserve the chosen rule and timing, then rebuild its grid after an edit.
+    __live_state__ = ("fg", "rule", "frame")
+
     def reseed(self):
         # Cyclic needs all four states; Life and Brain begin with a binary soup.
         if self.rule % len(RULES) == 2:
-            self.cur = [[random.randrange(4) for _ in range(GRID)]
+            self.cur = [[random.randrange(len(CYCLE_COLOURS)) for _ in range(GRID)]
                         for _ in range(GRID)]
         else:
             self.cur = [[1 if random.random() < SEED else 0
                          for _ in range(GRID)] for _ in range(GRID)]
         self.age = [[0] * GRID for _ in range(GRID)]
+        self.seed_shape = (self.rule % len(RULES), GRID, len(CYCLE_COLOURS))
 
     def step(self, rule):
         # % GRID wraps the edges: a glider leaving the right re-enters left.
@@ -104,6 +111,9 @@ class Cellular(app.App):
         if not self.fg:
             eventbus.emit(RequestForegroundPushEvent(self))
             self.fg = True
+        # Live migration restores rule after __init__; make its new seed agree.
+        if self.seed_shape != (self.rule % len(RULES), GRID, len(CYCLE_COLOURS)):
+            self.reseed()
         b = self.button_states
         if b.get(BUTTON_TYPES["CANCEL"]):
             b.clear()
@@ -141,7 +151,7 @@ class Cellular(app.App):
                     c = FIRING if v == 1 else TIRED   # Tired cells are dim.
                     ctx.rgb(c[0], c[1], c[2])
                 else:
-                    c = CYCLE_COLOURS[v % 4]
+                    c = CYCLE_COLOURS[v % len(CYCLE_COLOURS)]
                     ctx.rgb(c[0], c[1], c[2])
                 ctx.rectangle(OFF + x * CELL - CELL / 2, top,
                               CELL - GAP, CELL - GAP).fill()
@@ -155,8 +165,8 @@ class Cellular(app.App):
 __app_export__ = Cellular
 
 # ------------------------------ try this --------------------------------------
-# - In cyclic(), replace the four-neighbour tuple with `nbrs`. Diagonal contact
-#   will count too, weaving the colour chase into tighter storms.
-# - In life(), change `n == 3` to `n in (3, 6)`. This close cousin of HighLife
-#   grows lacy structures that sometimes appear to copy themselves.
-# - In brain(), change `== 2` to `== 1`: every lone spark blooms into a ring.
+# - Set CYCLE_DIAGONALS to True. Corner contact will count too, weaving the
+#   colour chase into tighter storms.
+# - Set LIFE_BIRTH to (3, 6). This close cousin of HighLife grows lacy structures
+#   that sometimes appear to copy themselves.
+# - Set BRAIN_BIRTH to 1: every lone spark blooms into a ring.

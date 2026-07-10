@@ -25,6 +25,9 @@ WHIRL      = 0.2          # whole-flake spin; try 1.0 or -0.4 -1<n<2
 HUE_DRIFT  = 0.05         # rainbow drift; rush it with 0.40 0<n<1
 SQUASH     = 0.5          # dot orbit: 1.0 round, 0.1 a flat pancake 0<n<2
 LINE_W     = 2.0          # spoke thickness; try a chunky 6.0 0<n<12
+BUD_REACH  = 0.7          # little dot's position along the spoke; try 0.3 0<n<1
+BUD_OFFSET = 6            # little dot's sideways step; 30 makes sharp petals -40<n<40
+BUD_SCALE  = 0.5          # little dot size compared with the big one 0<n<2
 ORBIT_MIN  = 30           # closest big-dot orbit; try 10 0<n<120
 ORBIT_MAX  = 80           # furthest big-dot orbit; 118 gets wild 0<n<120
 SPIN_MIN   = 0.6          # slowest reroll spin; try a lazy 0.1 0<n<6
@@ -68,6 +71,9 @@ class Kaleidoscope(app.App):
         self.symi = 0        # which entry of SYMMETRIES is live
         self.reseed()
 
+    # Keep time and symmetry; reroll the motif so edited ranges take effect.
+    __live_state__ = ("fg", "t", "symi")
+
     def reseed(self):
         # Reroll the motif's orbit, speed, dot size, hue, and spoke reach.
         self.orbit = random.uniform(ORBIT_MIN, ORBIT_MAX)
@@ -109,9 +115,10 @@ class Kaleidoscope(app.App):
         ctx.rgba(b, r, g, 0.85)   # Shuffle one rainbow into a matching colour.
         ctx.arc(ox, oy, self.dot, 0, TAU, True).fill()
         ctx.rgba(g, b, r, 0.6)
-        ctx.arc(self.reach * 0.7,   # little dot sits 70% of the way out...
-                6,                  # ...and 6 px off the spoke, so mirrors show
-                self.dot * 0.5, 0, TAU, True).fill()
+        # The little dot rides partway along and just off to the side of the spoke.
+        ctx.arc(self.reach * BUD_REACH,
+                BUD_OFFSET,
+                self.dot * BUD_SCALE, 0, TAU, True).fill()
 
     def draw(self, ctx):
         ctx.save()
@@ -135,5 +142,5 @@ __app_export__ = Kaleidoscope
 #   becomes a lace doily.
 # - Set WHIRL to -0.4 and SQUASH to 1.0 for reverse spin and perfectly round
 #   orbits.
-# - In motif(), change line_to(self.reach, 0) to line_to(self.reach, 40).
-#   Every spoke tilts, and the mirrors fold those slanted lines into zigzag stars.
+# - Set BUD_OFFSET to 30 and BUD_REACH to 0.3. The mirrors pull the little dots
+#   into a ring of sharp, floating petals near the centre.

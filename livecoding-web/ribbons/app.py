@@ -4,10 +4,10 @@
 # HOW IT WORKS
 #   Each ribbon begins as a row of invisible anchor points spread from left
 #   to right. Every frame, each anchor rides two sine waves: one broad, slow
-#   swing and one gentler wobble. The result drifts like seaweed in a current.
-#   quad_to then aims the curve at each anchor and carries it through the next
-#   midpoint -- a classic shortcut for drawing a smooth, kink-free spline.
-#   Give each copy a different wave phase and the ribbons braid together.
+#   swing shaped by TWIST and one gentler wobble. The result drifts like seaweed
+#   in a current. quad_to then aims the curve at each anchor and carries it
+#   through the next midpoint -- a classic shortcut for drawing a smooth,
+#   kink-free spline. Give each copy a different phase and the ribbons braid.
 #
 # See also:  the old "Mystify" screensaver -- https://en.wikipedia.org/wiki/Mystify
 #
@@ -26,7 +26,10 @@ R_MIN, R_MAX = 2, 6  # button limits; either order works; try 1, 9 1<a<12 1<b<12
 ANCHORS    = 7      # anchor points per ribbon; try 4 (angular) or 12 2<n<16
 SWAY       = 70.0   # vertical swing in px; try 110.0 0<n<160
 SWAY_SPEED = 0.8    # speed of the broad swing; try 2.0 (frantic) 0<n<4
+TWIST      = 0.9    # wave turn between neighbouring anchors; try 0.1 or 3.0 0<n<4
 WOBBLE     = 20.0   # size of the gentler second wave; try 45.0 0<n<80
+WOBBLE_SPEED = 0.35 # speed of the gentler wave; try 1.4 for restless curls 0<n<4
+SIDE_SWAY  = 12.0   # sideways breathing in px; 0 pins anchors in place 0<n<40
 THICKNESS  = 2.5    # ribbon width in px; try 6.0 (chunky) 0<n<12
 GLOW       = 0.85   # ribbon opacity; try 0.40 (misty) 0<n<1
 PALETTE    = ((0.3, 0.8, 1.0), (1.0, 0.4, 0.7), (0.6, 1.0, 0.5),
@@ -40,11 +43,10 @@ def anchor_points(t, phase):
     # Where are this ribbon's anchor points right now?
     pts = []
     for i in range(ANCHORS):
-        # 0.9 = how much the wave twists between neighbouring anchors
-        y = (math.sin(t * SWAY_SPEED + i * 0.9 + phase) * SWAY
-             + math.sin(t * 0.35 + i) * WOBBLE)
-        # Add a 12 px sideways sway so the spacing seems to breathe as well.
-        x = -108 + i * SPAN + math.cos(t * 0.5 + i * 1.3 + phase) * 12
+        y = (math.sin(t * SWAY_SPEED + i * TWIST + phase) * SWAY
+             + math.sin(t * WOBBLE_SPEED + i) * WOBBLE)
+        # A quieter sideways wave lets the anchor spacing breathe as well.
+        x = -108 + i * SPAN + math.cos(t * 0.5 + i * 1.3 + phase) * SIDE_SWAY
         pts.append((x, y))
     return pts
 
@@ -106,5 +108,6 @@ __app_export__ = Ribbons
 # - Push SWAY to 110.0 and THICKNESS to 6.0 for bold ribbons that fill the badge.
 # - Set WOBBLE to 0.0 for one clean, repeating braid. Ease it back up and watch
 #   the pattern loosen into a lazy drift.
-# - The 0.9 in anchor_points() controls the twist between neighbours. Try 0.1
-#   for long, lazy arcs or 3.0 for cheerful scribbles.
+# - Lower TWIST to 0.1 for long, lazy arcs or raise it to 3.0 for cheerful
+#   scribbles. Set SIDE_SWAY to 0.0 if you want their spacing to stay perfectly
+#   neat.

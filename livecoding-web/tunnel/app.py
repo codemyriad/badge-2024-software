@@ -4,10 +4,11 @@
 # HOW IT WORKS
 #   Every frame, each ring asks one question: "How bright am I right now?"
 #   A sine wave supplies the answer as it travels outwards through the stack.
-#   The resulting band of bright, broad rings rolls towards you and creates
-#   the sense of forward motion. There is one more depth trick: the small,
-#   distant rings drift furthest from centre while the large, nearby rings
-#   barely move. Your brain spots the difference and declares it a tunnel.
+#   CONTRAST shapes the resulting bright band; LINE_GLOW makes its rings swell.
+#   The band rolls towards you and creates the sense of forward motion. Meanwhile,
+#   WANDER_X and WANDER_Y steer the mouth around a looping path. Small, distant
+#   rings take the full drift while large, nearby rings barely move. Your brain
+#   sees a tunnel.
 #
 # See also:  classic demoscene effects -- https://en.wikipedia.org/wiki/Demo_effect
 #
@@ -21,12 +22,17 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
 # A "MIN<n<MAX" note sets the slider's range.
-RINGS    = 22     # rings in the stack; 10 is sparse, 34 is dense 6<n<40
-INNER    = 6.0    # smallest-ring radius; bigger opens the tunnel mouth 2<n<24
-RING_GAP = 5.2    # px from one ring to the next 2<n<10
-BREATH   = 3.0    # bright-band speed; negative rolls inward -6<n<8
-RIPPLE   = 0.55   # wave crowding; bigger squeezes more bands in 0<n<2
-WANDER   = 12.0   # mouth drift; 30 gets seasick 0<n<40
+RINGS     = 22     # rings in the stack; 10 is sparse, 34 is dense 6<n<40
+INNER     = 6.0    # smallest-ring radius; bigger opens the tunnel mouth 2<n<24
+RING_GAP  = 5.2    # px from one ring to the next 2<n<10
+BREATH    = 3.0    # bright-band speed; negative rolls inward -6<n<8
+RIPPLE    = 0.55   # wave crowding; bigger squeezes more bands in 0<n<2
+WANDER    = 12.0   # mouth drift; 30 gets seasick 0<n<40
+WANDER_X  = 0.7    # horizontal drift rhythm 0<n<2
+WANDER_Y  = 0.9    # vertical rhythm; match WANDER_X for a clean circle 0<n<2
+CONTRAST  = 2.0    # bright-band shape; 1.0 is soft, 4.0 is sharp 0.5<n<5
+LINE_MIN  = 2.0    # width of the darkest rings in px 0<n<8
+LINE_GLOW = 4.0    # extra width added at a wave crest in px 0<n<10
 
 # --------------------------- pick the colours --------------------------------
 # Click a scheme to switch it live; on a real badge, LEFT/RIGHT cycle through
@@ -37,7 +43,7 @@ TINT = (0.8, 0.85, 1.0)     #: moonlight
 # TINT = (1.0, 0.45, 0.1)   #: fire
 # TINT = (0.2, 0.7, 1.0)    #: ice
 # TINT = (1.0, 0.25, 1.0)   #: magenta
-BOOST = 1.35      # >1 saturates channels early for extra punch; try 1.0
+BOOST = 1.35      # colour punch; 1.0 stays unsaturated, higher values flare 0<n<3
 
 PALETTE = ((0.8, 0.85, 1.0), (1.0, 0.45, 0.1),
            (0.2, 0.7, 1.0), (1.0, 0.25, 1.0))   # what LEFT/RIGHT cycle
@@ -89,15 +95,15 @@ class Tunnel(app.App):
         t = self.t
         # Two waves at slightly different speeds send the tunnel mouth around a
         # slow loop whose path never quite repeats.
-        ox = math.sin(t * 0.7) * WANDER
-        oy = math.cos(t * 0.9) * WANDER
+        ox = math.sin(t * WANDER_X) * WANDER
+        oy = math.cos(t * WANDER_Y) * WANDER
         tint = self.tint
         for k in range(RINGS):
             # Find this ring's place on the wave rolling through the stack.
             glow = 0.5 + 0.5 * math.sin(k * RIPPLE - t * BREATH)
-            glow = glow * glow            # Squaring deepens shadows and contrast.
+            glow = glow ** CONTRAST       # Higher contrast deepens the shadows.
             cr, cg, cb = tinted(glow, tint)
-            ctx.line_width = 2.0 + glow * 4.0   # Bright rings grow broad.
+            ctx.line_width = LINE_MIN + glow * LINE_GLOW
             # For parallax, far (small) rings take the full wobble while nearby
             # rings take almost none. k/RINGS tells us how near each ring is.
             depth = k / RINGS
@@ -113,4 +119,5 @@ __app_export__ = Tunnel
 # - Set WANDER to 0.0 to stop the drift and leave a perfect set of breathing rings.
 # - Make BREATH negative (-3.0). The wave turns inwards and the tunnel swallows
 #   you instead of spitting you out.
-# - Pick a scheme, then click its colour swatch to invent a tint of your own.
+# - Lower CONTRAST to 1.0 for a soft rolling glow, or raise it to 4.0 for a thin
+#   pulse of light. LINE_GLOW decides how dramatically that pulse swells.

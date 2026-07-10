@@ -4,8 +4,9 @@
 #   A handful of points fly around inside an invisible box, bouncing off its
 #   walls. Every frame, we join them into a closed shape and save a copy. The
 #   latest TRAIL copies are drawn from oldest to newest: early ones faint and
-#   fine, recent ones bright and bold. There is no blur trick, just old shapes
-#   politely fading away. The ring of 12 LEDs breathes in the current colour.
+#   fine, recent ones bright and bold. FADE_CURVE decides how quickly old shapes
+#   disappear. There is no blur trick, just memories politely fading away. The
+#   ring of 12 LEDs breathes in the current colour.
 #
 # See also:  Qix, the 1981 Taito arcade game -- https://en.wikipedia.org/wiki/Qix
 #
@@ -22,14 +23,19 @@ from tildagonos import tildagonos
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
 # A "MIN<n<MAX" note sets the slider's range.
-TRAIL     = 42                 # shapes remembered; try 12 for crisp or 80 for flowing 0<n<100
-BOX       = 106                # bounce-box half-width in px; try 60 for a knot 20<n<120
-SPEED_MIN = 70.0               # slowest new point in px/s; try 30.0 to drift 0<n<200
-SPEED_MAX = 110.0              # fastest new point in px/s; try 300.0 for frantic motion 0<n<400
-RAINBOW   = 0.15               # hue turns per second; try 0.5 for faster rainbows 0<n<1
-LED_WAVE  = 2.0                # LED wave speed; try 6.0 for busy or 0.5 for gentle 0<n<10
-EMBER     = (1.0, 0.4, 0.1)    # second palette: glowing coals -- tap the swatch
-ICE       = (0.3, 0.9, 1.0)    # third palette: cold blue
+TRAIL       = 42                # shapes remembered; 12 is crisp, 80 flows 0<n<100
+BOX         = 106               # bounce-box half-width; 60 ties a knot 20<n<120
+SPEED_MIN   = 70.0              # slowest new point in px/s; 30.0 drifts 0<n<200
+SPEED_MAX   = 110.0             # fastest new point in px/s; 300.0 is frantic 0<n<400
+FADE_CURVE  = 2.0               # trail fade; 1.0 is soft, 4.0 is a spark 0.5<n<5
+TRAIL_ALPHA = 0.9               # brightness of the newest trail shape 0<n<1
+LINE_MIN    = 1.0               # width of the oldest trail line in px 0<n<5
+LINE_MAX    = 3.0               # width of the newest trail line in px 0<n<8
+HEAD_SIZE   = 3.0               # radius of the bright leading points in px 0<n<10
+RAINBOW     = 0.15              # hue turns per second; 0.5 races 0<n<1
+LED_WAVE    = 2.0               # LED wave speed; 0.5 is gentle, 6.0 busy 0<n<10
+EMBER       = (1.0, 0.4, 0.1)   # second palette: glowing coals -- tap the swatch
+ICE         = (0.3, 0.9, 1.0)   # third palette: cold blue
 
 
 def hue(h):
@@ -54,6 +60,9 @@ class Qix(app.App):
         self.palette = 0         # 0 rainbow, 1 ember, 2 ice
         self.respawn()
 
+    # Preserve button choices and time; trails themselves restart after an edit.
+    __live_state__ = ("fg", "t", "npts", "palette")
+
     def respawn(self):
         # Toss self.npts fresh points into the box, each flying its own way.
         self.pts = []
@@ -70,6 +79,9 @@ class Qix(app.App):
             eventbus.emit(RequestForegroundPushEvent(self))
             eventbus.emit(PatternDisable())      # Borrow the LED ring.
             self.fg = True
+        # Live migration restores npts after __init__; respawn to match it.
+        if len(self.pts) != self.npts:
+            self.respawn()
         dt = delta / 1000.0
         self.t += dt
         b = self.button_states
@@ -126,8 +138,8 @@ class Qix(app.App):
         for idx in range(n):
             shape = self.trail[idx]
             age = (idx + 1) / n              # Near 0 = oldest; 1 = right now.
-            ctx.line_width = 1.0 + 2.0 * age
-            ctx.rgba(hr, hg, hb, age * age * 0.9)   # squared: old dies faster
+            ctx.line_width = LINE_MIN + (LINE_MAX - LINE_MIN) * age
+            ctx.rgba(hr, hg, hb, (age ** FADE_CURVE) * TRAIL_ALPHA)
             hx, hy = shape[0]
             ctx.move_to(hx, hy)
             for (x, y) in shape[1:]:
@@ -136,7 +148,7 @@ class Qix(app.App):
             ctx.stroke()
         ctx.rgb(1, 1, 1)                     # Bright white heads mark "now".
         for (x, y) in self.trail[-1] if self.trail else []:
-            ctx.arc(x, y, 3, 0, 6.2832, True).fill()
+            ctx.arc(x, y, HEAD_SIZE, 0, 6.2832, True).fill()
         ctx.restore()
 
 
@@ -145,4 +157,5 @@ __app_export__ = Qix
 # ------------------------------ try this --------------------------------------
 # - Raise TRAIL to 80 and SPEED_MAX to 300.0. Long ribbons whip around the box.
 # - Squeeze BOX down to 40 and the whole dance folds into a knot at mid-screen.
-# - In draw(), change  age * age * 0.9  to  age * 0.9  for a softer, even fade.
+# - Lower FADE_CURVE to 1.0 for a soft, even fade. Raise it to 4.0 and most of
+#   the trail vanishes, leaving a bright spark dragging a fine thread.

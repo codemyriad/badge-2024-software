@@ -4,10 +4,10 @@
 # HOW IT WORKS
 #   A star is only three numbers: x, y and a depth z that runs from 1 (far
 #   away) towards 0 (right under your nose). The entire 3D trick is one divide:
-#   screen position = x / z. Distant stars huddle near the centre. As z shrinks,
-#   they fan out, grow brighter and finally whoosh past before reappearing at
-#   the back. Tilting the badge nudges the whole field sideways, letting you
-#   bank through the stars.
+#   screen position = x / z. SPREAD scatters distant stars around the centre. As
+#   z shrinks, they fan out, grow brighter and finally whoosh past before
+#   reappearing at the back. ACCEL can add a last-second lunge. Tilting the badge
+#   nudges the whole field sideways, letting you bank through the stars.
 #
 # See also:  classic demoscene effects -- https://en.wikipedia.org/wiki/Demo_effect
 #
@@ -25,12 +25,15 @@ from tildagonos import tildagonos
 # Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
 # A "MIN<n<MAX" note sets the slider's range.
 STARS     = 70              # star count; try 150 (blizzard) or 20 (calm) 0<n<200
+SPREAD    = 1.0             # width of the launch cloud; 0.3 is a tight stream 0.1<n<2
 FOV       = 90.0            # camera zoom; 40.0 snow globe, 160.0 warp tunnel 20<n<200
 TILT_GAIN = 0.6             # steering strength; try 2.0 (twitchy) 0<n<3
 SMOOTH    = 0.15            # steering response; 0.02 oil tanker, 0.5 instant 0<n<1
 GROW      = 3.0             # how large nearby stars become; try 8.0 0<n<12
+STAR_CORE = 0.5             # radius of even the faintest visible star in px 0<n<4
 BLUE_TINT = 0.15            # icy highlight; 0.0 white, 0.6 deep space 0<n<1
 WARP      = 0.65            # starting speed; 2.0 is hyperspace 0<n<3
+ACCEL     = 0.0             # near-star acceleration; 0.0 cruises, 2.0 lunges 0<n<4
 STAR      = (1.0, 1.0, 1.0) # base star tint (r,g,b); try (1.0, 0.9, 0.7) for warmth
 
 
@@ -59,8 +62,12 @@ class Starfield(app.App):
         self.tiltx = 0.0       # smoothed lean, -1..1
         self.tilty = 0.0
         # Scatter the stars, each already partway through its journey.
-        self.stars = [[random.uniform(-1, 1), random.uniform(-1, 1),
+        self.stars = [[random.uniform(-SPREAD, SPREAD),
+                       random.uniform(-SPREAD, SPREAD),
                        random.uniform(0.05, 1.0)] for _ in range(STARS)]
+
+    # Keep the feel of the current lean, but let an edited WARP take effect.
+    __live_state__ = ("tiltx", "tilty")
 
     def update(self, delta):
         if not self.fg:
@@ -94,13 +101,14 @@ class Starfield(app.App):
 
     def fly(self, dt):
         for star in self.stars:
-            star[2] -= self.warp * dt               # Rush towards the camera.
+            rush = 1.0 + ACCEL * (1.0 - star[2])
+            star[2] -= self.warp * dt * rush        # Rush towards the camera.
             star[0] += self.tiltx * dt * TILT_GAIN  # The lean drags the field.
             star[1] += self.tilty * dt * TILT_GAIN
             # Past the camera or far off to one side? Send it to the back.
             if star[2] <= 0.05 or abs(star[0]) > 2 or abs(star[1]) > 2:
-                star[0] = random.uniform(-1, 1)
-                star[1] = random.uniform(-1, 1)
+                star[0] = random.uniform(-SPREAD, SPREAD)
+                star[1] = random.uniform(-SPREAD, SPREAD)
                 star[2] = 1.0                       # Back on the far plane.
 
     def light_leds(self):
@@ -133,7 +141,7 @@ class Starfield(app.App):
                 continue
             ctx.rgba(bright * STAR[0], bright * STAR[1],
                      min(1.0, bright + BLUE_TINT) * STAR[2], 1.0)
-            ctx.arc(px, py, 0.5 + bright * GROW, 0, 6.2832, True).fill()
+            ctx.arc(px, py, STAR_CORE + bright * GROW, 0, 6.2832, True).fill()
         ctx.restore()
 
 
@@ -144,5 +152,5 @@ __app_export__ = Starfield
 #   150.0 and you are staring into a warp tunnel.
 # - Set SMOOTH to 0.02 and tilt. The steering keeps gliding after you level out,
 #   like a heavy ship taking its time to answer the helm.
-# - In fly(), change  self.warp * dt  to  self.warp * dt * (2.0 - star[2]).
-#   The stars will accelerate as they approach: a proper hyperspace jump.
+# - Raise ACCEL to 2.0. Stars gather speed as they approach, turning a steady
+#   cruise into a proper hyperspace jump.

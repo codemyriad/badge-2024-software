@@ -31,6 +31,8 @@ TINTS = ((0.3, 1.0, 0.4),   # phosphor green   <- cycle these with LEFT/RIGHT
          (1.0, 0.7, 0.1),   # amber terminal
          (0.3, 0.9, 1.0),   # ice cyan
          (0.8, 0.4, 1.0))   # violet
+HEAD_TINT = (0.9, 1.0, 0.9) # colour of each bright leading glyph
+TAIL_GLOW = 0.25             # faintest tail opacity; 0 vanishes into black 0<n<1
 
 GLYPHS = "0123456789ABCDFHKMNPXYZ#*<>/"   # the alphabet the rain is made of
 R2 = 116 * 116            # The glass is round: skip glyphs past radius 116.
@@ -101,11 +103,11 @@ class Matrixrain(app.App):
                 if x * x + gy * gy > R2:             # off the round glass
                     continue
                 if k == 0:
-                    ctx.rgb(0.9, 1.0, 0.9)           # The head glows near-white.
+                    ctx.rgb(*HEAD_TINT)
                 else:
                     fade = 1.0 - k / col["tail"]     # 1 at the head, 0 at the tip.
                     ctx.rgba(tint[0] * fade, tint[1] * fade, tint[2] * fade,
-                             0.25 + 0.75 * fade)
+                             TAIL_GLOW + (1.0 - TAIL_GLOW) * fade)
                 ctx.move_to(x, gy).text(col["glyphs"][k])
         ctx.restore()
 
@@ -115,4 +117,5 @@ __app_export__ = Matrixrain
 # ------------------------------ try this --------------------------------------
 # - Set GLYPHS = "01" for binary rain, or hide a message in it: "EMF2026 ".
 # - Raise FLICKER to 0.9 and the letters boil; at 0.0, each column's text freezes.
-# - Set CELL = 24 and COLS = 9 for chunky billboard rain. The font follows CELL.
+# - Set HEAD_TINT to (1.0, 0.3, 0.1) and TAIL_GLOW to 0.05. Ember-red heads
+#   streak out of tails that disappear into the black.

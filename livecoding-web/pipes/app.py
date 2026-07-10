@@ -30,6 +30,7 @@ PIPE_W   = 5      # pipe width in px; try 11 with CELL 18 0<n<20
 HEAD_R   = 4      # glowing head radius in px; try 7 for a bright beacon 0<n<12
 PIPE_COLS = ((0.2, 0.9, 1.0), (1.0, 0.5, 0.2), (0.5, 1.0, 0.4),
              (1.0, 0.3, 0.7), (0.8, 0.8, 0.3), (0.6, 0.5, 1.0))
+HEAD_COL = (1.0, 1.0, 1.0)   # wandering bead colour; try hot red (1.0, 0.1, 0.0)
 
 DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))    # Right, left, down, up.
 
@@ -94,6 +95,8 @@ class Pipes(app.App):
         if not self.fg:
             eventbus.emit(RequestForegroundPushEvent(self))
             self.fg = True
+        # A live palette edit can shorten PIPE_COLS while preserving this index.
+        self.col %= len(PIPE_COLS)
         b = self.button_states
         if b.get(BUTTON_TYPES["CANCEL"]):
             b.clear()
@@ -122,9 +125,9 @@ class Pipes(app.App):
             if drew:
                 ctx.rgb(*PIPE_COLS[ci])
                 ctx.stroke()
-        # A bright white bead marks the head, so you can watch it think.
+        # A bright bead in HEAD_COL marks the head, so you can watch it think.
         hx, hy = cell_centre(self.head)
-        ctx.rgb(1, 1, 1)
+        ctx.rgb(*HEAD_COL)
         ctx.arc(hx, hy, HEAD_R, 0, 6.2832, True).fill()
         ctx.restore()
 
@@ -136,5 +139,5 @@ __app_export__ = Pipes
 #   wildly. At 0.95, it shoots down long runs and turns only when it must.
 # - Try GRID = 12, CELL = 18 and PIPE_W = 11 for chunky retro plumbing in the
 #   same screen-sized footprint.
-# - Raise FULL to 0.98 and watch the pipes squeeze into the last empty corners
-#   before the board wipes clean.
+# - Replace PIPE_COLS with ((0.1, 0.8, 1.0),) and set HEAD_COL to
+#   (1.0, 0.1, 0.0). One cool blue pipe grows behind a hot red welding spark.

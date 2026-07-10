@@ -6,8 +6,9 @@
 #   The formula receives the time t, dot number i, column x and row y, then
 #   answers with a number:
 #       positive -> warm colour      negative -> cool colour
-#       near 0 -> tiny/hidden dot    magnitude 1 or more -> big dot
-#   That is the whole machine. Five formulas are waiting below; write your own.
+#       magnitude below VISIBLE -> hidden    magnitude 1 or more -> biggest dot
+#   DOT_FILL sets that biggest size. That is the whole machine: five formulas
+#   are waiting below, and there is room to write your own.
 #
 # Credits:   tixy.land by Martin Kleppe (@aemkei) -- https://tixy.land
 #
@@ -21,11 +22,13 @@ from system.scheduler.events import RequestForegroundPushEvent
 # ------------------------------ tweak me -------------------------------------
 # Drag a number to change it. Double-click it (or tap it on a phone) for a slider.
 # A "MIN<n<MAX" note sets the slider's range; a/b/c select values in a tuple.
-GRID    = 16                  # dots per side; 8 is chunky, 24 works hard 4<n<24
-SPACING = 13.0                # px between dot centres; bigger feels airier 6<n<24
-DOT_MIN = 1.5                 # radius of the smallest visible dot 0<n<6
-WARM    = (1.0, 0.55, 0.15)   # colour for positive values (amber) -- tap the swatch
-COOL    = (0.2, 0.55, 1.0)    # colour for negative values (sky blue)
+GRID     = 16                  # dots per side; 8 is chunky, 24 works hard 4<n<24
+SPACING  = 13.0                # px between dot centres; bigger feels airier 6<n<24
+DOT_MIN  = 1.5                 # radius of the smallest visible dot 0<n<6
+DOT_FILL = 0.46                # largest-dot radius as a share of spacing 0.1<n<0.5
+VISIBLE  = 0.08                # formula values below this stay hidden 0<n<0.5
+WARM     = (1.0, 0.55, 0.15)   # colour for positive values (amber) -- tap the swatch
+COOL     = (0.2, 0.55, 1.0)    # colour for negative values (sky blue)
 
 # ----------------------------- the formulas ----------------------------------
 # A formula receives (t, i, x, y): t is time in seconds, x/y are the column and
@@ -115,11 +118,11 @@ class Tixy(app.App):
         ctx.save()
         ctx.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
         formula = self.formula
-        dot_max = SPACING * 0.46          # Largest dot that still leaves a gap.
+        dot_max = max(DOT_MIN, SPACING * DOT_FILL)  # Largest dots never shrink.
         for (px, py, x, y) in self.cells:
             value = formula(self.t, y * GRID + x, x, y)
             size = abs(value)
-            if size < 0.08:               # Too small to see, so skip it.
+            if size < VISIBLE:            # Too small to see, so skip it.
                 continue
             if size > 1.0:
                 size = 1.0
@@ -137,8 +140,8 @@ class Tixy(app.App):
 __app_export__ = Tixy
 
 # ------------------------------ try this --------------------------------------
-# - Click ripple, then add `+ 2.0` to its `centre = ...` line. The splash slides
-#   away from the middle while staying perfectly circular.
+# - Lower VISIBLE to 0.01 for a mist of tiny answers, or raise it to 0.3 so only
+#   each formula's strongest beats make it onto the screen.
 # - In waves(), change math.cos to math.sin. Then try math.tan and enjoy the chaos.
 # - Add your own formula:  def stripes(t, i, x, y): return math.sin(x - t * 3)
 #   Give it a "# LIVE = stripes  #: stripes" picker line, then click its name.
