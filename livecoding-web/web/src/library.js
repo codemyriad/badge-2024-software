@@ -326,9 +326,11 @@ export async function initLibrary({
 
   function makeAction(cls, glyph, title, onClick) {
     const b = document.createElement("button");
+    b.type = "button";
     b.className = cls;
     b.textContent = glyph;
     b.title = title;
+    b.setAttribute("aria-label", title);
     b.addEventListener("click", (ev) => {
       ev.stopPropagation();
       onClick();
@@ -342,18 +344,17 @@ export async function initLibrary({
     card.className = "card";
     card.dataset.key = key;
     card.dataset.search = `${name} ${title || ""}`.toLowerCase();
-    if (title) card.title = title;
 
-    const thumb = document.createElement("div");
+    const thumb = document.createElement("span");
     thumb.className = "thumb";
     previews.bindThumb(thumb, key);
 
-    const text = document.createElement("div");
+    const text = document.createElement("span");
     text.className = "card-text";
-    const nameEl = document.createElement("div");
+    const nameEl = document.createElement("span");
     nameEl.className = "card-name";
     nameEl.textContent = name;
-    const metaEl = document.createElement("div");
+    const metaEl = document.createElement("span");
     metaEl.className = "card-meta";
     metaEl.textContent = meta;
     text.append(nameEl, metaEl);
@@ -374,21 +375,17 @@ export async function initLibrary({
       );
     }
 
-    card.append(thumb, text, actions);
-    // The old chips were <button>s; keep the gallery keyboard-reachable.
-    card.tabIndex = 0;
-    card.setAttribute("role", "button");
-    card.setAttribute("aria-label", `open ${name}`);
     const pick = async () => {
       if (await switchTo(ref)) onPicked?.();
     };
-    card.addEventListener("click", pick);
-    card.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Enter" && ev.key !== " ") return;
-      if (ev.target !== card) return; // let the quick-action buttons be buttons
-      ev.preventDefault();
-      pick();
-    });
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "card-open";
+    open.setAttribute("aria-label", `open ${name}`);
+    if (title) open.title = title;
+    open.addEventListener("click", pick);
+    open.append(thumb, text);
+    card.append(open, actions);
     return card;
   }
 
@@ -488,9 +485,9 @@ export async function initLibrary({
     $("#badge-divider").hidden = Boolean(q);
     $("#btn-badge-sec").hidden = Boolean(q);
     $("#badge-list").hidden = Boolean(q) || !badgeOpen;
-    for (const d of document.querySelectorAll(".drawer-divider")) {
-      if (d.id !== "badge-divider") d.hidden = !showSamples;
-    }
+    // A sample-only search has no preceding visible section, so its divider
+    // would otherwise float above the first result as an orphan rule.
+    $("#samples-divider").hidden = !showSamples || (Boolean(q) && !mineShown);
   }
 
   $("#gallery-search").addEventListener("input", (ev) => {
@@ -658,7 +655,7 @@ export async function initLibrary({
     markActiveCard();
     updateToolbar();
     onTitle(currentName());
-    if (restored) toast("restored unsaved edits — revert to discard");
+    if (restored && state.dirty) toast("restored unsaved edits — revert to discard");
     return true;
   }
 
@@ -843,12 +840,16 @@ export async function initLibrary({
   }
 
   async function readAppsFromBadge() {
+    const restoreListFocus = $("#badge-list").contains(document.activeElement);
     try {
       badgeApps = await badge.readApps();
     } catch {
       return; // cancelled, or the dialog is showing the error
     }
     renderBadgeSection();
+    if (restoreListFocus && !$("#drawer").hidden && badgeOpen) {
+      $("#badge-list .badge-reread")?.focus({ preventScroll: true });
+    }
   }
 
   function makeBadgeCard(a) {
@@ -858,21 +859,16 @@ export async function initLibrary({
     card.className = "card";
     card.dataset.key = refKey(ref);
     const version = a.meta?.version ? ` · v${a.meta.version}` : "";
-    card.dataset.search = a.name.toLowerCase();
 
-    const thumb = document.createElement("div");
+    const thumb = document.createElement("span");
     thumb.className = "thumb";
     previews.bindThumb(thumb, refKey(ref));
 
-    const text = document.createElement("div");
+    const text = document.createElement("span");
     text.className = "card-text";
-    const nameEl = document.createElement("div");
+    const nameEl = document.createElement("span");
     nameEl.className = "card-name";
     nameEl.textContent = a.meta?.name || a.name;
-    const tag = document.createElement("span");
-    tag.className = "card-tag";
-    tag.textContent = "on badge";
-    nameEl.appendChild(tag);
     if (mpy) {
       const format = document.createElement("span");
       format.className = "card-format";
@@ -880,28 +876,24 @@ export async function initLibrary({
       format.title = "compiled app — source unavailable";
       nameEl.appendChild(format);
     }
-    const metaEl = document.createElement("div");
+    const metaEl = document.createElement("span");
     metaEl.className = "card-meta";
     metaEl.textContent = `${(a.size / 1024).toFixed(1)} KB${version}`;
     text.append(nameEl, metaEl);
 
-    card.append(thumb, text);
-    card.tabIndex = 0;
-    card.setAttribute("role", "button");
-    card.setAttribute(
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "card-open";
+    open.setAttribute(
       "aria-label",
       mpy
         ? `open ${a.name} from the badge; compiled source unavailable`
         : `open ${a.name} from the badge`
     );
     const pick = () => pickBadgeApp(a);
-    card.addEventListener("click", pick);
-    card.addEventListener("keydown", (ev) => {
-      if (ev.key !== "Enter" && ev.key !== " ") return;
-      if (ev.target !== card) return;
-      ev.preventDefault();
-      pick();
-    });
+    open.addEventListener("click", pick);
+    open.append(thumb, text);
+    card.append(open);
     return card;
   }
 
@@ -918,12 +910,14 @@ export async function initLibrary({
       onPicked?.();
       return;
     }
+    const switchToken = switchSeq;
     let source;
     try {
       source = await badge.readApp(a.name);
     } catch {
       return; // cancelled, or the dialog is showing the error
     }
+    if (switchToken !== switchSeq) return;
     openBadgeApp({ name: a.name, source, mpy: false, meta: a.meta });
     onPicked?.();
   }
@@ -1133,8 +1127,8 @@ export async function initLibrary({
       return src == null || previews.hashSrc(src) !== hash;
     },
     // What the preview pre-generator should run — USER scripts only: every
-    // snippet, plus demos the user has draft-edited (as the editor would
-    // open them). Pristine demos ship their previews with the site.
+    // snippet, plus any legacy demo drafts left by older editor versions.
+    // Pristine demos ship their previews with the site.
     async getPregenItems() {
       await prefetchDone;
       const items = [];

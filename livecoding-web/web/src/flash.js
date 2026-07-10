@@ -350,6 +350,43 @@ export function initFlash({ getCode, getName }) {
 
   // --- rendering --------------------------------------------------------------------
 
+  function focusedControl() {
+    const el = document.activeElement;
+    if (!dialog.open || !dialog.contains(el)) return null;
+    return {
+      id: el.id,
+      action: el.dataset?.act,
+      name: el.getAttribute?.("name"),
+      value: el.value,
+      selectionStart: el.selectionStart,
+      selectionEnd: el.selectionEnd,
+    };
+  }
+
+  function restoreControl(snapshot) {
+    if (!snapshot) return;
+    const inDialog = (el) => Boolean(el && dialog.contains(el));
+    let el = snapshot.id ? document.getElementById(snapshot.id) : null;
+    if (!inDialog(el) && snapshot.action) {
+      el = [...dialog.querySelectorAll("[data-act]")]
+        .find((candidate) => candidate.dataset.act === snapshot.action);
+    }
+    if (!inDialog(el) && snapshot.name) {
+      el = [...dialog.querySelectorAll("[name]")].find(
+        (candidate) => candidate.name === snapshot.name && candidate.value === snapshot.value,
+      );
+    }
+    if (!inDialog(el)) el = dialog.querySelector("button, input, a[href], summary");
+    el?.focus({ preventScroll: true });
+    if (
+      typeof el?.setSelectionRange === "function" &&
+      Number.isInteger(snapshot.selectionStart) &&
+      Number.isInteger(snapshot.selectionEnd)
+    ) {
+      el.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd);
+    }
+  }
+
   function bar(n) {
     const pct = Math.min(100, Math.round((n / EEPROM_BUDGET) * 100));
     const cls = n > EEPROM_BUDGET ? "over" : pct > 85 ? "warn" : "";
@@ -357,9 +394,11 @@ export function initFlash({ getCode, getName }) {
   }
 
   function render() {
+    const focused = focusedControl();
+    const advancedOpen = dialog.querySelector(".flash-adv")?.open || false;
     const { phase } = state;
     let html = `<header><strong>⚡ flash to a hexpansion</strong>
-      <button class="tbtn" data-act="close" title="close">✕</button></header>`;
+      <button class="tbtn" data-act="close" title="close" aria-label="Close">✕</button></header>`;
 
     if (phase === "pickport" || phase === "idle") {
       html += `<div class="flash-body">
@@ -421,7 +460,9 @@ export function initFlash({ getCode, getName }) {
     }
 
     dialog.innerHTML = html;
+    if (advancedOpen) dialog.querySelector(".flash-adv")?.setAttribute("open", "");
     wire();
+    restoreControl(focused);
   }
 
   function renderLog() {
@@ -522,7 +563,9 @@ export function initFlash({ getCode, getName }) {
   }
 
   function wire() {
-    dialog.querySelector('[data-act="close"]')?.addEventListener("click", () => dialog.close());
+    for (const button of dialog.querySelectorAll('[data-act="close"]')) {
+      button.addEventListener("click", () => dialog.close());
+    }
     dialog.querySelector('[data-act="connect"]')?.addEventListener("click", async () => {
       const token = generation;
       if (state.phase === "connecting") return;

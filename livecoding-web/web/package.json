@@ -6,7 +6,7 @@
   "license": "MIT",
   "scripts": {
     "build": "./build.sh",
-    "test": "node test-source.mjs && node test-editor-core.mjs && node test-serial-cleanup.mjs && node test-reboot.mjs"
+    "test": "node test-source.mjs && node test-editor-core.mjs && node test-run-state.mjs && node test-serial-cleanup.mjs && node test-reboot.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "6.10.4",

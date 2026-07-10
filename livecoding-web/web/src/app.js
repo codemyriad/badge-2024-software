@@ -19,6 +19,11 @@ import { initBadge } from "./badge.js";
 import { initFloat } from "./float.js";
 import { initDevice } from "./device.js";
 import * as previews from "./previews.js";
+import {
+  classifyPreviewState,
+  findOldestPendingOperation,
+  selectRecoverySource,
+} from "./run-state.js";
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -53,8 +58,9 @@ let paused = false;
 let library = null;
 let editor = null;
 let bootedOnce = false;
-let swapSeq = 0;
+let operationSeq = 0;
 const swapSrcById = new Map(); // in-flight swap id -> source we sent
+const resetIds = new Set(); // in-flight reset ids, sharing ordering with swaps
 let currentSpeed = 1;
 // Badge pace: throttle the emulator to the estimated speed of real hardware,
 // so the fps readout predicts hardware fps. On by default — judging "will
@@ -82,6 +88,7 @@ let diagnosticSrc = null;
 let diagnosticKind = null;
 let retryDesiredOnRecovery = false;
 let recoveryRejectedSrc = null;
+let recoveryFallbackId = null;
 let lastRecoverySrc = null;
 let lastRecoveryAt = 0;
 let consecutiveRecoveries = 0;
@@ -157,6 +164,8 @@ function setButton(i, down) {
 function bindKeyboard() {
   const keyIndex = new Map(BUTTONS.map((b, i) => [b.key, i]));
   const shouldIgnore = (ev) =>
+    Boolean(document.querySelector("dialog[open]")) ||
+    !$("#drawer").hidden ||
     $("#editor").contains(ev.target) ||
     (ev.target instanceof Element &&
       ev.target.closest("button, input, select, textarea, a, summary, dialog"));
@@ -212,6 +221,10 @@ function send(msg) {
   worker?.postMessage(msg);
 }
 
+function pendingOperationCount() {
+  return swapSrcById.size + resetIds.size;
+}
+
 function clearDiagnostic() {
   if (editor) clearRuntimeError(editor);
   diagnosticSrc = null;
@@ -249,12 +262,12 @@ function noteEditorSource(src, { run = true } = {}) {
     desiredSrc = src;
     consecutiveRecoveries = 0;
     lastRecoverySrc = null;
+    lastRecoveryAt = 0;
     runtimeFailedSrc = null;
     if (diagnosticSrc !== null && diagnosticSrc !== src) clearDiagnostic();
   }
-  const queuedLast = [...swapSrcById.values()].at(-1);
   desiredPending = Boolean(src.trim()) && (
-    runningSrc !== src || (queuedLast !== undefined && queuedLast !== src)
+    runningSrc !== src || pendingOperationCount() > 0
   );
   if (!src.trim()) clearTimeout(captureTimer);
   renderRunState();
@@ -268,38 +281,59 @@ function requestSwap(src, { trackDesired = true } = {}) {
     return;
   }
   if (workerReady && src === runningSrc && swapSrcById.size === 0) {
-    desiredPending = false;
+    desiredPending = resetIds.size > 0;
     renderRunState();
-    return;
+    return null;
   }
   if ([...swapSrcById.values()].at(-1) === src) {
     desiredPending = true;
     renderRunState();
-    return;
+    return null;
   }
   if (src !== runningSrc) desiredPending = true;
   renderRunState();
   if (!worker) {
-    spawnWorker(src);
-    return;
+    return spawnWorker(src);
   }
-  const id = ++swapSeq;
+  const id = ++operationSeq;
   swapSrcById.set(id, src);
-  send({ type: "swap", src, id });
+  clearTimeout(stabilityTimer);
+  try {
+    send({ type: "swap", src, id });
+  } catch (err) {
+    swapSrcById.delete(id);
+    failWorkerBoot(`could not send code to the badge simulator: ${err?.message || err}`);
+    return null;
+  }
+  return id;
+}
+
+function armRunningStability() {
+  clearTimeout(stabilityTimer);
+  stabilityTimer = null;
+  if (!workerReady || runningSrc == null || pendingOperationCount() > 0) return;
+  const src = runningSrc;
+  const generation = runningGeneration;
+  stabilityTimer = setTimeout(() => {
+    stabilityTimer = null;
+    if (
+      !workerReady ||
+      pendingOperationCount() > 0 ||
+      runningSrc !== src ||
+      runningGeneration !== generation
+    ) return;
+    const old = stableSources.indexOf(src);
+    if (old >= 0) stableSources.splice(old, 1);
+    stableSources.push(src);
+    while (stableSources.length > 2) stableSources.shift();
+  }, STABILITY_MS);
 }
 
 function noteAcceptedSource(src, generation) {
   runningSrc = src;
   runningGeneration = generation ?? null;
   lastGoodSrc = src;
-  clearTimeout(stabilityTimer);
-  stabilityTimer = setTimeout(() => {
-    if (!workerReady || runningSrc !== src) return;
-    const old = stableSources.indexOf(src);
-    if (old >= 0) stableSources.splice(old, 1);
-    stableSources.push(src);
-    while (stableSources.length > 2) stableSources.shift();
-  }, STABILITY_MS);
+  armRunningStability();
 }
 
 function fallbackAfterSourceFailure(src) {
@@ -321,58 +355,77 @@ function spawnWorker(src) {
   workerReady = false;
   runningSrc = null;
   runningGeneration = null;
+  recoveryFallbackId = null;
   pongPending = false;
   clearTimeout(bootTimer);
   clearTimeout(stabilityTimer);
-  if (worker) {
-    worker.onmessage = null; // a dead worker's queued messages must not land
-    worker.onerror = null;
-    worker.onmessageerror = null;
-    worker.terminate();
+  const previousWorker = worker;
+  worker = null;
+  if (previousWorker) {
+    previousWorker.onmessage = null; // a dead worker's queued messages must not land
+    previousWorker.onerror = null;
+    previousWorker.onmessageerror = null;
+    previousWorker.terminate();
   }
   swapSrcById.clear();
+  resetIds.clear();
   clearTimeout(captureTimer); // don't snapshot a badge that is mid-reboot
   renderRunState();
 
-  // transferControlToOffscreen is once-per-element: rebuild the canvas node.
-  const old = $("#screen");
-  const canvas = old.cloneNode(false);
-  old.replaceWith(canvas);
+  let spawned = null;
+  let initialSwapId = null;
+  try {
+    // transferControlToOffscreen is once-per-element: rebuild the canvas node.
+    const old = $("#screen");
+    const canvas = old.cloneNode(false);
+    old.replaceWith(canvas);
 
-  const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
-  worker = new Worker(new URL(`./sim-worker.js?b=${BUILD}`, import.meta.url), {
-    type: "module",
-  });
-  renderRunState();
-  const spawned = worker;
-  worker.onmessage = (ev) => onWorkerMessage(ev.data);
-  worker.onerror = (ev) => {
-    ev.preventDefault();
-    if (worker === spawned) failWorkerBoot(ev.message || "worker failed to load");
-  };
-  worker.onmessageerror = () => {
-    if (worker === spawned) failWorkerBoot("worker sent an unreadable message");
-  };
+    const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
+    spawned = new Worker(new URL(`./sim-worker.js?b=${BUILD}`, import.meta.url), {
+      type: "module",
+    });
+    worker = spawned;
+    renderRunState();
+    worker.onmessage = (ev) => onWorkerMessage(ev.data);
+    worker.onerror = (ev) => {
+      ev.preventDefault();
+      if (worker === spawned) failWorkerBoot(ev.message || "worker failed to load");
+    };
+    worker.onmessageerror = () => {
+      if (worker === spawned) failWorkerBoot("worker sent an unreadable message");
+    };
 
-  const offscreen = canvas.transferControlToOffscreen();
-  worker.postMessage({ type: "init", canvas: offscreen }, [offscreen]);
-  bootStatus(bootedOnce ? "rebooting badge…" : "booting badge…");
+    const offscreen = canvas.transferControlToOffscreen();
+    worker.postMessage({ type: "init", canvas: offscreen }, [offscreen]);
+    bootStatus(bootedOnce ? "rebooting badge…" : "booting badge…");
 
-  if (src) requestSwap(src, { trackDesired: false });
-  if (paused) send({ type: "clock", paused: true });
-  if (currentSpeed !== 1) send({ type: "clock", speed: currentSpeed });
-  send({ type: "pace", on: badgePace });
-  // A worker spawned (or respawned by the watchdog) in a hidden tab must not
-  // burn CPU until the tab is looked at again.
-  if (document.visibilityState !== "visible") {
-    send({ type: "visibility", hidden: true });
-  }
-
-  bootTimer = setTimeout(() => {
-    if (worker === spawned && !workerReady) {
-      failWorkerBoot("timed out while booting the badge simulator");
+    if (src) initialSwapId = requestSwap(src, { trackDesired: false });
+    // requestSwap contains synchronous postMessage failures itself.
+    if (worker !== spawned) return null;
+    if (paused) send({ type: "clock", paused: true });
+    if (currentSpeed !== 1) send({ type: "clock", speed: currentSpeed });
+    send({ type: "pace", on: badgePace });
+    // A worker spawned (or respawned by the watchdog) in a hidden tab must not
+    // burn CPU until the tab is looked at again.
+    if (document.visibilityState !== "visible") {
+      send({ type: "visibility", hidden: true });
     }
-  }, BOOT_TIMEOUT_MS);
+
+    bootTimer = setTimeout(() => {
+      if (worker === spawned && !workerReady) {
+        failWorkerBoot("timed out while booting the badge simulator");
+      }
+    }, BOOT_TIMEOUT_MS);
+    return initialSwapId;
+  } catch (err) {
+    if (worker === spawned && spawned) {
+      spawned.onmessage = null;
+      spawned.onerror = null;
+      spawned.onmessageerror = null;
+    }
+    failWorkerBoot(`could not start the badge simulator: ${err?.message || err}`);
+    return null;
+  }
 }
 
 function failWorkerBoot(message) {
@@ -383,8 +436,10 @@ function failWorkerBoot(message) {
   desiredPending = false;
   retryDesiredOnRecovery = false;
   recoveryRejectedSrc = null;
+  recoveryFallbackId = null;
   pongPending = false;
   swapSrcById.clear();
+  resetIds.clear();
   if (worker) {
     worker.onmessage = null;
     worker.onerror = null;
@@ -397,19 +452,34 @@ function failWorkerBoot(message) {
   renderRunState();
 }
 
-function recoverWorker(message, { failedSrc = null, sourceFailed = false } = {}) {
+function recoverWorker(
+  message,
+  {
+    failedSrc = null,
+    sourceFailed = false,
+    failedFallback = false,
+    preserveRejected = false,
+  } = {},
+) {
   const fallback = sourceFailed ? fallbackAfterSourceFailure(failedSrc) : lastGoodSrc;
-  const source = fallback || (sourceFailed
-    ? failedSrc
-    : desiredSrc?.trim() && desiredSrc !== failedSrc ? desiredSrc : null);
+  const source = selectRecoverySource({
+    stableFallback: fallback,
+    failedFallback,
+    sourceFailed,
+    failedSrc,
+    desiredSrc,
+    rejectedSrc: recoveryRejectedSrc,
+  });
 
   const now = Date.now();
-  if (source === lastRecoverySrc && now - lastRecoveryAt < 60000) {
+  // Count the whole recovery episode, not just repetitions of one source. A
+  // broken desired source and a broken fallback can otherwise alternate forever.
+  if (now - lastRecoveryAt < 60000) {
     consecutiveRecoveries++;
   } else {
-    lastRecoverySrc = source;
     consecutiveRecoveries = 1;
   }
+  lastRecoverySrc = source;
   lastRecoveryAt = now;
 
   logConsole(message, "err");
@@ -419,10 +489,16 @@ function recoverWorker(message, { failedSrc = null, sourceFailed = false } = {})
     return;
   }
 
-  retryDesiredOnRecovery = true;
-  recoveryRejectedSrc = failedSrc;
+  retryDesiredOnRecovery = Boolean(source);
+  if (!preserveRejected) recoveryRejectedSrc = failedSrc;
   desiredPending = Boolean(source);
-  spawnWorker(source);
+  recoveryFallbackId = null;
+  const fallbackId = spawnWorker(source);
+  if (worker && fallbackId != null) {
+    recoveryFallbackId = fallbackId;
+  } else if (!source) {
+    recoveryRejectedSrc = null;
+  }
 }
 
 function onWorkerMessage(msg) {
@@ -448,17 +524,23 @@ function onWorkerMessage(msg) {
       break;
     case "swapped": {
       const sent = swapSrcById.get(msg.id);
+      const wasRecoveryFallback =
+        recoveryFallbackId != null && msg.id === recoveryFallbackId;
       swapSrcById.delete(msg.id);
+      if (wasRecoveryFallback) {
+        recoveryFallbackId = null;
+      }
       if (msg.ok && sent !== undefined) {
         noteAcceptedSource(sent, msg.generation);
         if (sent === desiredSrc && sent !== lastRecoverySrc) {
           consecutiveRecoveries = 0;
           lastRecoverySrc = null;
+          lastRecoveryAt = 0;
         }
         const isVisibleSource =
           !previewUnavailable &&
           sent === editorSrc &&
-          swapSrcById.size === 0;
+          pendingOperationCount() === 0;
         if (isVisibleSource) {
           desiredPending = false;
           // Keep a delayed-crash diagnostic pinned when recovery retries the
@@ -494,6 +576,16 @@ function onWorkerMessage(msg) {
           }
         }
       } else if (!msg.ok && sent !== undefined) {
+        if (wasRecoveryFallback) {
+          recoverWorker("✗ recovery source failed — trying older stable code", {
+            failedSrc: sent,
+            sourceFailed: true,
+            failedFallback: true,
+            preserveRejected: true,
+          });
+          renderRunState();
+          break;
+        }
         // A result for an edit that has already been superseded must not turn
         // the newer edit into a failure. Its immediate change hook already
         // left the newer source in the pending state.
@@ -501,30 +593,11 @@ function onWorkerMessage(msg) {
           !previewUnavailable &&
           sent === desiredSrc &&
           sent === editorSrc &&
-          swapSrcById.size === 0
+          pendingOperationCount() === 0
         ) {
           desiredPending = false;
         }
-        // A fallback can itself fail its fresh-instance probe. Once all swaps
-        // from that recovery are exhausted, either try the newer visible edit
-        // or settle the state; never leave a request pending with no work.
-        if (retryDesiredOnRecovery && swapSrcById.size === 0) {
-          const retry = desiredSrc;
-          const rejected = recoveryRejectedSrc;
-          retryDesiredOnRecovery = false;
-          recoveryRejectedSrc = null;
-          if (
-            !previewUnavailable &&
-            retry?.trim() &&
-            retry !== sent &&
-            retry !== rejected
-          ) {
-            desiredPending = true;
-            requestSwap(retry, { trackDesired: false });
-          } else {
-            desiredPending = false;
-          }
-        }
+        armRunningStability();
       }
       renderRunState();
       break;
@@ -572,6 +645,7 @@ function onWorkerMessage(msg) {
         break;
       }
       if (msg.kind === "reset") {
+        if (!resetIds.has(msg.id)) break;
         // A failed fresh-instance probe leaves the old instance, and therefore
         // the same source text, running. Surface the error without claiming the
         // preview contains an older edit.
@@ -628,12 +702,19 @@ function onWorkerMessage(msg) {
       pongPending = false;
       break;
     case "reset":
+      if (!resetIds.delete(msg.id)) break;
       if (msg.ok) {
-        runningGeneration = msg.generation ?? null;
+        noteAcceptedSource(runningSrc, msg.generation);
         if (diagnosticKind === "reset") clearDiagnostic();
       } else {
         logConsole("✗ could not reset the running app", "err");
+        armRunningStability();
       }
+      if (
+        pendingOperationCount() === 0 &&
+        !previewUnavailable &&
+        runningSrc === editorSrc
+      ) desiredPending = false;
       renderRunState();
       break;
     case "fatal":
@@ -655,16 +736,28 @@ function startWatchdog() {
     if (pongPending) {
       if (performance.now() - lastPingAt > 4000) {
         pongPending = false;
-        // A swap runs synchronously in the worker. If one is outstanding, that
-        // candidate wedged while lastGoodSrc was still healthy. Only invalidate
-        // the accepted source when there is no in-flight candidate to blame.
-        const failedCandidate = swapSrcById.values().next().value;
-        const acceptedSourceFailed = failedCandidate === undefined;
-        const failedSrc = acceptedSourceFailed ? runningSrc : failedCandidate;
-        runtimeFailedSrc = failedSrc;
+        // Swaps and resets run synchronously in the worker. Attribute a timeout
+        // to the oldest queued operation; only blame the accepted app when no
+        // operation was blocking its event loop.
+        const failedOperation = findOldestPendingOperation(
+          swapSrcById,
+          resetIds,
+          runningSrc,
+        );
+        const acceptedSourceFailed = failedOperation === null;
+        const failedSrc = acceptedSourceFailed ? runningSrc : failedOperation.src;
+        const failedFallback =
+          failedOperation?.type === "swap" &&
+          recoveryFallbackId != null &&
+          failedOperation.id === recoveryFallbackId;
+        if (acceptedSourceFailed || (failedOperation?.type === "swap" && !failedFallback)) {
+          runtimeFailedSrc = failedSrc;
+        }
         recoverWorker("⟳ badge stopped responding (infinite loop?) — rebooting", {
           failedSrc,
-          sourceFailed: acceptedSourceFailed,
+          sourceFailed: acceptedSourceFailed || failedFallback,
+          failedFallback,
+          preserveRejected: failedFallback,
         });
       }
       return;
@@ -694,20 +787,18 @@ function renderRunState() {
   const text = $("#run-status-text");
   if (!dot || !bar || !text) return;
 
-  const hasEditorSource = editorSrc !== null;
-  const current = Boolean(
-    !previewUnavailable &&
-    !desiredPending &&
-    workerReady &&
-    editorSrc?.trim() &&
-    runningSrc === editorSrc
-  );
-  const pending = Boolean(
-    !previewUnavailable &&
-    worker &&
-    (!hasEditorSource || (!current && editorSrc?.trim() && (desiredPending || !workerReady)))
-  );
-  const persistent = !current && !pending;
+  const state = classifyPreviewState({
+    previewUnavailable,
+    desiredPending,
+    workerPresent: Boolean(worker),
+    workerReady,
+    editorSrc,
+    runningSrc,
+    pendingOperations: pendingOperationCount(),
+  });
+  const current = state === "current";
+  const pending = state === "pending";
+  const persistent = state === "stale";
 
   isStale = !current;
   dot.classList.toggle("pending", pending);
@@ -772,11 +863,21 @@ function bindTransport() {
   });
   $("#btn-step").addEventListener("click", () => send({ type: "step", ms: 50 }));
   $("#btn-reset").addEventListener("click", () => {
+    consecutiveRecoveries = 0;
+    lastRecoverySrc = null;
+    lastRecoveryAt = 0;
     if (worker && runningSrc !== null) {
-      send({ type: "reset" });
+      const id = ++operationSeq;
+      resetIds.add(id);
+      clearTimeout(stabilityTimer);
+      renderRunState();
+      try {
+        send({ type: "reset", id });
+      } catch (err) {
+        resetIds.delete(id);
+        failWorkerBoot(`could not reset the badge simulator: ${err?.message || err}`);
+      }
     } else {
-      consecutiveRecoveries = 0;
-      lastRecoverySrc = null;
       const retry = desiredSrc?.trim() ? desiredSrc : lastGoodSrc;
       desiredPending = Boolean(retry);
       spawnWorker(retry);
@@ -828,12 +929,30 @@ function bindTransport() {
 // ---------------------------------------------------------------------------
 // Chrome: programs drawer, info window, "new" button
 // ---------------------------------------------------------------------------
+let drawerReturnFocus = null;
+
 function setDrawer(open) {
   // The drawer defaults closed (1B lands straight in the editor); it isn't a
   // remembered preference, so no persistence — just the live overlay state.
-  $("#drawer").hidden = !open;
+  const drawer = $("#drawer");
+  const wasOpen = !drawer.hidden;
+  if (open && !wasOpen) {
+    drawerReturnFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
+  drawer.hidden = !open;
   document.body.classList.toggle("drawer-open", open);
   $("#btn-programs").setAttribute("aria-expanded", String(open));
+  $("body > header").inert = open;
+  $("#badge-pane").inert = open;
+  $("#editor-pane").inert = open || $("#editor-pane").hasAttribute("aria-busy");
+  if (open && !wasOpen) {
+    $("#gallery-search").focus({ preventScroll: true });
+  } else if (!open && wasOpen) {
+    const target = drawerReturnFocus?.isConnected ? drawerReturnFocus : $("#btn-programs");
+    drawerReturnFocus = null;
+    target.focus({ preventScroll: true });
+  }
 }
 
 function drawerIsOpen() {
@@ -938,8 +1057,8 @@ async function main() {
       flash.open();
     },
   });
-  editorPane.inert = false;
   editorPane.removeAttribute("aria-busy");
+  editorPane.inert = drawerIsOpen();
 
   flash = initFlash({
     getCode: () => editor.state.doc.toString(),

@@ -21,6 +21,34 @@ export function initBadge({ mock = false } = {}) {
   let activeWork = null; // persists after dialog cancellation until serial cleanup ends
   const closingSessions = []; // auto-close events can land after the next session starts
 
+  function focusedControl() {
+    const el = document.activeElement;
+    if (!dialog.open || !dialog.contains(el)) return null;
+    return {
+      id: el.id,
+      action: el.dataset?.act,
+      name: el.getAttribute?.("name"),
+      value: el.value,
+    };
+  }
+
+  function restoreControl(snapshot) {
+    if (!snapshot) return;
+    const inDialog = (el) => Boolean(el && dialog.contains(el));
+    let el = snapshot.id ? document.getElementById(snapshot.id) : null;
+    if (!inDialog(el) && snapshot.action) {
+      el = [...dialog.querySelectorAll("[data-act]")]
+        .find((candidate) => candidate.dataset.act === snapshot.action);
+    }
+    if (!inDialog(el) && snapshot.name) {
+      el = [...dialog.querySelectorAll("[name]")].find(
+        (candidate) => candidate.name === snapshot.name && candidate.value === snapshot.value,
+      );
+    }
+    if (!inDialog(el)) el = dialog.querySelector("button, input, a[href], summary");
+    el?.focus({ preventScroll: true });
+  }
+
   function renderLog(s) {
     if (!s.log.length) return "";
     return `<pre class="flash-log">${s.log
@@ -35,10 +63,11 @@ export function initBadge({ mock = false } = {}) {
          show all serial devices (badge not listed?)</label>`;
 
   function render() {
+    const focused = focusedControl();
     const s = session;
     if (!s) return;
     let html = `<header><strong>${esc(s.icon)} ${esc(s.title)}</strong>
-      <button class="tbtn" data-act="close" title="close">✕</button></header>`;
+      <button class="tbtn" data-act="close" title="close" aria-label="Close">✕</button></header>`;
     if (s.phase === "working") {
       html += `<div class="flash-body"><p class="flash-busy">${esc(s.status || "working…")}</p>
         ${renderLog(s)}</div>`;
@@ -60,10 +89,13 @@ export function initBadge({ mock = false } = {}) {
     }
     dialog.innerHTML = html;
     wire();
+    restoreControl(focused);
   }
 
   function wire() {
-    dialog.querySelector('[data-act="close"]')?.addEventListener("click", () => dialog.close());
+    for (const button of dialog.querySelectorAll('[data-act="close"]')) {
+      button.addEventListener("click", () => dialog.close());
+    }
     dialog.querySelector('[data-act="retry"]')?.addEventListener("click", () => {
       if (session) session.anyDevice = $("#badge-anydev")?.checked || false;
       attempt();
@@ -148,6 +180,7 @@ export function initBadge({ mock = false } = {}) {
         resolve, reject, resolved: false,
         log: [], phase: "working", status: "", anyDevice: false, error: "", errorKind: "",
       };
+      render();
       if (!dialog.open) dialog.showModal();
       attempt();
     });

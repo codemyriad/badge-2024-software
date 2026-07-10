@@ -33,7 +33,6 @@ function isBadgePort(port) {
 
 export function initDevice() {
   const pill = $("#device-pill");
-  const dot = $("#device-dot");
   const text = $("#device-text");
   const flashBtn = $("#btn-flash");
   const mock = new URLSearchParams(location.search).has("mockserial");

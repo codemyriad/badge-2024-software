@@ -264,7 +264,7 @@ main {
 /* Slides in from the left over the body; a scrim dims the editor + emulator.
    Clicking the scrim (or ✕, or Esc) closes it. */
 #drawer[hidden] { display: none; }
-#drawer { position: absolute; inset: 0; z-index: 15; }
+#drawer { position: absolute; inset: 0; z-index: 70; }
 
 #drawer-scrim {
   position: absolute;
@@ -489,18 +489,7 @@ main {
 }
 .badge-reread:hover { color: #93bdf2; }
 
-/* The "on badge" and compiled-format tags on a badge app's card. */
-.card-tag {
-  font-family: var(--mono);
-  font-size: 9.5px;
-  color: var(--badge-blue-text);
-  background: rgba(47, 111, 240, 0.14);
-  border: 1px solid rgba(47, 111, 240, 0.35);
-  border-radius: 4px;
-  padding: 1px 6px;
-  margin-left: 6px;
-  white-space: nowrap;
-}
+/* Compiled-format tag on a badge app's card. */
 .card-format {
   color: var(--dim);
   font: 9.5px var(--mono);
@@ -515,7 +504,6 @@ main {
   align-items: center;
   padding: 8px;
   border-radius: 9px;
-  cursor: pointer;
 }
 .card:hover { background: #1e1e1e; }
 .card.active::before {
@@ -528,6 +516,26 @@ main {
   border-radius: 3px;
   background: var(--accent);
 }
+.card-open {
+  flex: 1;
+  min-width: 0;
+  align-self: stretch;
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.card-open:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: 2px;
+  border-radius: 5px;
+}
 
 .card .thumb {
   width: 66px;
@@ -538,8 +546,9 @@ main {
   border: 1px solid var(--line-08);
 }
 
-.card-text { flex: 1; min-width: 0; }
+.card-text { display: block; flex: 1; min-width: 0; }
 .card-name {
+  display: block;
   font-size: 13px;
   font-weight: 500;
   color: var(--text-2);
@@ -548,6 +557,7 @@ main {
   text-overflow: ellipsis;
 }
 .card-meta {
+  display: block;
   font-family: var(--mono);
   font-size: 11px;
   color: var(--faint);
@@ -1166,7 +1176,7 @@ code {
 .info-row b { color: #eaeae7; font-weight: 600; }
 .info-glyph { flex: none; font-size: 16px; line-height: 1.4; }
 .info-hash { font-family: var(--mono); font-size: 15px; color: var(--dim); }
-.info-dot { color: var(--accent); }
+.info-dot { color: var(--warn); }
 
 .info-foot {
   padding: 15px 22px 20px;

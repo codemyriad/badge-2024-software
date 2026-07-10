@@ -242,7 +242,7 @@ export class ReplClient {
       try {
         await this._readUntil(">>> ", 500);
         return;
-      } catch (err) {
+      } catch {
         if (this.dead) throw this.dead;
       }
     }

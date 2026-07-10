@@ -138,7 +138,7 @@ let generationSeq = 0;
 // Python reports probe/reset exceptions through chost, synchronously inside
 // these calls. Tag that report with the request that caused it so the page
 // never pins an old edit's error onto a newer document.
-let activeOperation = null; // { type: "swap", id, generation } | reset equivalent
+let activeOperation = null; // { type: "swap" | "reset", id, generation }
 
 // ---------------------------------------------------------------------------
 // ctx.wasm — minimal WASI shim (verified: only clock/environ ever called)
@@ -352,6 +352,11 @@ function makeChost(wasm, pyodideFS) {
 
     appError(json) {
       const error = JSON.parse(json);
+      // Traceback-less synchronous reports still belong to the candidate being
+      // probed, not the previously accepted app.
+      if (error.generation == null && activeOperation?.generation != null) {
+        error.generation = activeOperation.generation;
+      }
       if (error.kind === "swap" && activeOperation?.type === "swap") {
         error.id = activeOperation.id;
       } else if (error.kind === "swap" && activeOperation?.type === "reset") {
@@ -359,6 +364,7 @@ function makeChost(wasm, pyodideFS) {
         // is named "swap". To the UI it is a reset failure: the previous app
         // and its exact source are still running.
         error.kind = "reset";
+        error.id = activeOperation.id;
       }
       post({ type: "apperror", ...error });
     },
@@ -460,18 +466,20 @@ function handle(msg) {
       break;
     case "reset": {
       const generation = ++generationSeq;
-      activeOperation = { type: "reset", generation };
+      const id = msg.id ?? null;
+      activeOperation = { type: "reset", id, generation };
       try {
         const ok = Boolean(resetFn(generation));
-        post({ type: "reset", ok, generation: ok ? generation : null });
+        post({ type: "reset", ok, id, generation: ok ? generation : null });
       } catch (err) {
         post({
           type: "apperror",
           kind: "reset",
           message: String(err.message || err),
           line: null,
+          id,
         });
-        post({ type: "reset", ok: false, generation: null });
+        post({ type: "reset", ok: false, id, generation: null });
       } finally {
         activeOperation = null;
       }

@@ -22,7 +22,7 @@
   </button>
   <button id="btn-flash" title="write this program to a hexpansion EEPROM over USB"><span aria-hidden="true">⚡</span> Flash to badge</button>
   <button id="btn-new-top" title="start a fresh program"><span aria-hidden="true">＋</span> New</button>
-  <button id="btn-info-top" class="info-btn" title="How the live editor works">?</button>
+  <button id="btn-info-top" class="info-btn" title="How the live editor works" aria-label="How the live editor works">?</button>
 </header>
 
 <main>
@@ -96,10 +96,10 @@
 
     <div id="drawer" hidden>
       <div id="drawer-scrim"></div>
-      <aside class="drawer-panel" aria-label="programs">
+      <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
         <div class="drawer-head">
-          <span class="drawer-title">Your programs</span>
-          <button id="btn-drawer-close" title="close">✕</button>
+          <span class="drawer-title" id="drawer-title">Your programs</span>
+          <button id="btn-drawer-close" title="close" aria-label="Close programs">✕</button>
         </div>
         <div class="drawer-search">
           <span class="search-glyph">🔍</span>
@@ -110,10 +110,10 @@
             <span>My programs</span><span class="count" id="mine-count"></span><span class="rule"></span>
           </div>
           <div id="mine-cards"></div>
-          <p id="mine-empty" hidden>No saved programs yet — tweak a sample below, then <b>save</b>, or start from <b>New</b>.</p>
+          <p id="mine-empty" hidden>No programs yet — edit a sample below and it becomes your own program automatically, or start from <b>New</b>.</p>
 
           <div class="drawer-divider" id="badge-divider"></div>
-          <button id="btn-badge-sec" class="sec-toggle badge" aria-expanded="false" title="apps installed on the physical badge, over USB">
+          <button id="btn-badge-sec" aria-expanded="false" title="apps installed on the physical badge, over USB">
             <span id="badge-chevron" class="chevron">▸</span>
             <span>On the badge</span>
             <span class="count" id="badge-count"></span>
@@ -122,7 +122,7 @@
           </button>
           <div id="badge-list" hidden></div>
 
-          <div class="drawer-divider"></div>
+          <div class="drawer-divider" id="samples-divider"></div>
           <button id="btn-samples" aria-expanded="false">
             <span id="samples-chevron" class="chevron">▸</span>
             <span>Samples</span>
@@ -143,7 +143,7 @@
   <div class="info-head">
     <span class="brand-hex">⬡</span>
     <span id="info-title">How the live editor works</span>
-    <button id="btn-info-close" title="close">✕</button>
+    <button id="btn-info-close" title="close" aria-label="Close information">✕</button>
   </div>
   <div class="info-body">
     <div class="info-row"><span class="info-glyph">⚡</span>
@@ -168,8 +168,8 @@
   </div>
 </dialog>
 
-<dialog id="flash-dialog"></dialog>
-<dialog id="badge-dialog" class="flash-dialog"></dialog>
+<dialog id="flash-dialog" aria-label="Flash to a hexpansion"></dialog>
+<dialog id="badge-dialog" aria-label="Badge apps"></dialog>
 
 <script type="module" src="app.js"></script>
 </body>

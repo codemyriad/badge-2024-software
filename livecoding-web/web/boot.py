@@ -27,6 +27,18 @@ import traceback
 import chost
 
 LIVE_FILE = "/live/app.py"
+_LIVE_GENERATION_ATTR = "__live_generation__"
+_MISSING = object()
+_APP_INSTANCE_DICT = None
+
+# These are the firmware catch blocks that stop an app after reporting its
+# exception. Other firmware and user code also calls sys.print_exception for
+# handled errors, so the wrapper below must not treat every call as a crash.
+_APP_CRASH_CATCHERS = {
+    ("system.eventbus", "run"),
+    ("system.scheduler", "app_wrapper"),
+    ("system.scheduler", "_render_task"),
+}
 
 # --- sys.path + time shadowing (mirrors sim/run.py) -------------------------
 
@@ -62,18 +74,80 @@ os.makedirs("/flash", exist_ok=True)
 os.makedirs("/live", exist_ok=True)
 
 
-def _report(kind, exc):
-    """Send an exception to the editor with the line number of the deepest
-    frame that lives in the live-edited file and that app's generation."""
+def _instance_generation(instance):
+    """Return an instance's live generation without invoking user hooks."""
+    if instance is _MISSING or _APP_INSTANCE_DICT is None:
+        return _MISSING
+    try:
+        namespace = _APP_INSTANCE_DICT.__get__(instance, type(instance))
+        return namespace.get(_LIVE_GENERATION_ATTR, _MISSING)
+    except (AttributeError, TypeError):
+        return _MISSING
+
+
+def _set_instance_generation(instance, generation):
+    """Attach internal ownership metadata without invoking user hooks."""
+    namespace = _APP_INSTANCE_DICT.__get__(instance, type(instance))
+    namespace[_LIVE_GENERATION_ATTR] = generation
+
+
+def _traceback_details(exc):
+    """Find the deepest live line and the explicitly owning app generation."""
     line = None
-    generation = None
+    owner_generation = _MISSING
+    file_generation = _MISSING
     tb = exc.__traceback__
     while tb is not None:
         frame = tb.tb_frame
+
+        # Scheduler/eventbus frames call the owner `app`; inherited methods and
+        # imported component handlers normally expose it as `self`. Prefer this
+        # explicit owner over a module-global fallback: it remains correct when
+        # a late exception belongs to an app generation that has been replaced.
+        if owner_generation is _MISSING:
+            for name in ("app", "self"):
+                candidate = _instance_generation(frame.f_locals.get(name, _MISSING))
+                if candidate is not _MISSING:
+                    owner_generation = candidate
+                    break
+
         if frame.f_code.co_filename == LIVE_FILE:
+            # Tracebacks run outermost to innermost, so the last matching frame
+            # is the most useful line in the user's source.
             line = tb.tb_lineno
-            generation = frame.f_globals.get("__live_generation__")
+            candidate = frame.f_globals.get(_LIVE_GENERATION_ATTR, _MISSING)
+            if candidate is not _MISSING:
+                file_generation = candidate
         tb = tb.tb_next
+
+    generation = (
+        owner_generation
+        if owner_generation is not _MISSING
+        else file_generation
+    )
+    if generation is _MISSING:
+        generation = None
+    return line, generation
+
+
+def _is_owned_app_crash(exc):
+    """Whether a firmware app-crash catch block owns this exception."""
+    tb = exc.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        catcher = (frame.f_globals.get("__name__"), frame.f_code.co_name)
+        if catcher in _APP_CRASH_CATCHERS:
+            app = frame.f_locals.get("app", _MISSING)
+            if _instance_generation(app) is not _MISSING:
+                return True
+        tb = tb.tb_next
+    return False
+
+
+def _report(kind, exc):
+    """Send an exception to the editor with the line number of the deepest
+    frame that lives in the live-edited file and that app's generation."""
+    line, generation = _traceback_details(exc)
     if line is None and isinstance(exc, SyntaxError) and exc.filename == LIVE_FILE:
         line = exc.lineno
     message = "".join(traceback.format_exception_only(exc)).strip()
@@ -91,9 +165,11 @@ def _report(kind, exc):
 
 
 def _print_exception(exc, file=None):
-    # MicroPython API the scheduler/eventbus call whenever an app crashes.
+    # MicroPython-compatible console output. Only the scheduler/eventbus catch
+    # paths above mean that this handled exception is an app runtime crash.
     traceback.print_exception(exc, file=file or sys.stderr)
-    _report("crash", exc)
+    if _is_owned_app_crash(exc):
+        _report("crash", exc)
 
 
 sys.print_exception = _print_exception
@@ -123,6 +199,8 @@ scheduler.a11y_handler = None  # no espeak in a browser; keeps draw loop quiet
 # unmodified; an app that overrides run() keeps its own loop, unpaced.
 
 import app as _appmod
+
+_APP_INSTANCE_DICT = _appmod.App.__dict__["__dict__"]
 
 
 async def _paced_run(self, render_update):
@@ -183,10 +261,13 @@ def _instantiate(src, generation=None):
     ns = {
         "__name__": "__live__",
         "__file__": LIVE_FILE,
-        "__live_generation__": generation,
+        _LIVE_GENERATION_ATTR: generation,
     }
     code = compile(src, LIVE_FILE, "exec")
     exec(code, ns)
+    # This is internal ownership metadata, not part of the user module's API.
+    # Restore it if source happened to assign/delete the same obscure name.
+    ns[_LIVE_GENERATION_ATTR] = generation
     cls = ns.get("__app_export__")
     if cls is None:
         import app as _appmod
@@ -213,6 +294,7 @@ def _instantiate(src, generation=None):
     except (TypeError, ValueError):
         takes_config = False
     inst = cls(config=None) if takes_config else cls()
+    _set_instance_generation(inst, generation)
 
     # Time draw() for the badge-pace model (update() is timed in _paced_run,
     # the wasm render in fakes/_sim.py). Instance-level so _carry_state's
@@ -239,19 +321,25 @@ def _carry_state(old, new):
     Containers are NOT copied: they are usually derived from module constants
     the edit may have just changed. An app can override the heuristic by
     defining __live_state__ = ("attr", ...)."""
+    old_state = _APP_INSTANCE_DICT.__get__(old, type(old))
+    new_state = _APP_INSTANCE_DICT.__get__(new, type(new))
     names = getattr(new, "__live_state__", None)
     if names is None:
         names = [
             k
-            for k, v in old.__dict__.items()
-            if k in new.__dict__
+            for k, v in old_state.items()
+            if k in new_state
             and isinstance(v, _CARRY_TYPES)
-            and isinstance(new.__dict__[k], _CARRY_TYPES)
+            and isinstance(new_state[k], _CARRY_TYPES)
         ]
     for k in names:
-        if k in old.__dict__:
+        # Generation identifies the new instance; carrying the old marker here
+        # would make late crashes indistinguishable from current ones.
+        if k == _LIVE_GENERATION_ATTR:
+            continue
+        if k in old_state:
             try:
-                new.__dict__[k] = old.__dict__[k]
+                new_state[k] = old_state[k]
             except Exception:
                 pass
 
@@ -383,9 +471,10 @@ def swap_app(src, carry=True, generation=None):
             _discard_new_tasks(previous_tasks)
             new, constructor_events = _instantiate_candidate(src, queue_before, generation)
             probe_events = _probe(new)
-        # LIVE_FILE is the reset source and must always describe the accepted
-        # app. A rejected candidate used to overwrite it before validation,
-        # making the reset button silently retry broken code.
+        # Keep the accepted source at LIVE_FILE so __file__, linecache and
+        # tracebacks can show readable user code. reset_app uses _state["src"];
+        # a rejected candidate must not replace this diagnostic copy.
+        _set_instance_generation(new, generation)
         with open(LIVE_FILE, "w") as f:
             f.write(src)
     except Exception as e:
