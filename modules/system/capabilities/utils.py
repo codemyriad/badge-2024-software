@@ -1,7 +1,4 @@
-import ota
-from system.ota.ota import parse_version
 from system.launcher.utils import list_user_apps, load_manifest, APP_DIR
-from frontboards.utils import detect_frontboard
 
 
 def get_app_capabilities(manifest):
@@ -48,6 +45,10 @@ def get_app_requirements(manifest):
 def get_frontboard():
     # TODO: Remove this, and refactor the frontboard requirements to work
     # like hexpansions, to support non-official frontboards
+    # Import lazily: callers that only parse capability manifests (including
+    # the CPython test harness) do not need frontboard block-device modules.
+    from frontboards.utils import detect_frontboard
+
     front_board = detect_frontboard()
     if (front_board & 0xFF00) == 0x2600:
         return ("2026 Frontboard", 0x2600)
@@ -111,12 +112,12 @@ def get_unmet_requirements(
 
     # TildagonOsRequirements
     required_os = app_requirements.get("tildagonOs")
-    if (
-        required_os
-        and parse_version(required_os) > parse_version(ota.get_version())
-        and tildagon_os
-    ):
-        unmet_requirements["tildagon_os_version"] = required_os
+    if required_os and tildagon_os:
+        import ota
+        from system.ota.ota import parse_version
+
+        if parse_version(required_os) > parse_version(ota.get_version()):
+            unmet_requirements["tildagon_os_version"] = required_os
 
     if unmet_requirements:
         return unmet_requirements
