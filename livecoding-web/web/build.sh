@@ -13,7 +13,7 @@
 set -euo pipefail
 
 PYODIDE_VERSION=314.0.2
-BADGE_SHA=517f12c478ddef7bd86f277bd30c7f0ee6cb1874
+BADGE_SHA=66ebec007c625a486adfd2855f3563b5c9d8a726
 # mpy-cross compiled to wasm (MIT, pybricks) — emits pure-bytecode .mpy v6.0,
 # loadable by any v6 firmware incl. the Tildagon pin (MicroPython 1.28.0).
 MPYCROSS_VERSION=2.0.0
@@ -23,6 +23,26 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 DEMOS_DIR="$(dirname "$HERE")"
 CACHE="$HERE/.cache"
 DIST="${OUT_DIR:-$HERE/dist}"
+
+# Build provenance is public in build-info.json. Keep BUILD_ID unique even for
+# repeated builds of the same commit: browsers use it in asset URLs, while the
+# source commit remains independently verifiable.
+SOURCE_COMMIT=unknown
+SOURCE_REF=unknown
+SOURCE_DIRTY=true
+if git -C "$HERE" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  SOURCE_COMMIT="$(git -C "$HERE" rev-parse HEAD)"
+  SOURCE_REF="$(git -C "$HERE" symbolic-ref -q --short HEAD || printf detached)"
+  if [[ -z "$(git -C "$HERE" status --porcelain --untracked-files=normal)" ]]; then
+    SOURCE_DIRTY=false
+  fi
+fi
+BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+BUILD_ID="${SOURCE_COMMIT:0:12}-$(python3 -c 'import time; print(time.time_ns())')"
+[[ "$BUILD_ID" =~ ^[A-Za-z0-9._-]+$ ]] || {
+  echo "invalid BUILD_ID: $BUILD_ID" >&2
+  exit 2
+}
 # Later build stages cd to HERE. Resolve custom relative paths now so every
 # stage writes to the same directory and the ownership guard sees its real path.
 DIST="$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$DIST")"
@@ -37,13 +57,20 @@ fi
 # path is owned by this build. A custom existing directory must carry our marker
 # before we recursively replace it, so an OUT_DIR typo cannot erase user data.
 BUILD_MARKER="$DIST/.tildagon-playground-build"
-if [[ -e "$DIST" && "$DIST" != "$HERE/dist" && ! -f "$BUILD_MARKER" ]]; then
-  echo "refusing to replace unowned OUT_DIR (marker missing): $DIST" >&2
-  exit 2
+BUILD_MARKER_MAGIC=tildagon-live-playground-dist-v1
+if [[ -e "$DIST" && "$DIST" != "$HERE/dist" ]]; then
+  if [[ ! -f "$BUILD_MARKER" ]]; then
+    echo "refusing to replace unowned OUT_DIR (marker missing): $DIST" >&2
+    exit 2
+  fi
+  if [[ "$(<"$BUILD_MARKER")" != "$BUILD_MARKER_MAGIC" ]]; then
+    echo "refusing to replace unowned OUT_DIR (marker invalid): $DIST" >&2
+    exit 2
+  fi
 fi
 rm -rf -- "$DIST"
 mkdir -p "$DIST"
-touch "$BUILD_MARKER"
+printf '%s\n' "$BUILD_MARKER_MAGIC" > "$BUILD_MARKER"
 
 # --- 1. pyodide --------------------------------------------------------------
 PYO_TGZ="$CACHE/pyodide-$PYODIDE_VERSION.tgz"
@@ -246,7 +273,6 @@ cd "$HERE"
 # verifies every package against its integrity hash (fails loudly on drift),
 # rather than silently accepting a stale node_modules tree.
 npm ci --no-audit --no-fund
-BUILD_ID="$(python3 -c 'import time; print(time.time_ns())')"
 node_modules/.bin/esbuild src/app.js --bundle --format=esm --minify --target=es2020 \
   --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/app.js"
 node_modules/.bin/esbuild src/sim-worker.js --bundle --format=esm --minify --target=es2020 \
@@ -282,6 +308,28 @@ cp "$HERE/src/style.css" "$DIST/"
 sed -e "s/src=\"app.js\"/src=\"app.js?b=$BUILD_ID\"/" \
     -e "s/href=\"style.css\"/href=\"style.css?b=$BUILD_ID\"/" \
     "$HERE/src/index.html" > "$DIST/index.html"
+
+python3 - "$DIST/build-info.json" "$BUILD_ID" "$SOURCE_COMMIT" "$SOURCE_REF" \
+  "$SOURCE_DIRTY" "$BUILT_AT" "$BADGE_SHA" "$PYODIDE_VERSION" \
+  "$MPYCROSS_VERSION" <<'EOF'
+import json, sys
+
+(out, build_id, source_commit, source_ref, source_dirty, built_at,
+ badge_commit, pyodide_version, mpycross_version) = sys.argv[1:]
+with open(out, "w") as f:
+    json.dump({
+        "schema": 1,
+        "build_id": build_id,
+        "source_commit": source_commit,
+        "source_ref": source_ref,
+        "source_dirty": source_dirty == "true",
+        "built_at": built_at,
+        "badge_commit": badge_commit,
+        "pyodide_version": pyodide_version,
+        "mpycross_version": mpycross_version,
+    }, f, indent=2)
+    f.write("\n")
+EOF
 
 echo ">> done: $DIST"
 du -sh "$DIST" | sed 's/^/   /'

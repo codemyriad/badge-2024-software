@@ -82,6 +82,35 @@ python3 serve.py    # http://localhost:8343/
 wire) with no runtime dependency on any CDN. Any static host works; no
 special headers are required (COOP/COEP are nice-to-have, see `serve.py`).
 
+## Deploy it
+
+Production deployments are deliberately guarded and must come from a clean
+local `main` that is exactly synchronized with the Code Myriad fork's remote
+`main`. Configure that tracking relationship once if needed:
+
+```sh
+git branch --set-upstream-to=<fork-remote>/main main
+```
+
+The deployment host needs an rclone remote named `protogon` for the Bunny
+storage zone and an account API key in `BUNNY_API_KEY`. Preview or perform the
+deployment with:
+
+```sh
+./deploy.sh --dry-run
+./deploy.sh
+```
+
+The script fetches only to verify the remote tip; it never pulls or changes
+source. It builds, runs the test suite, uploads and byte-checks an immutable
+`builds/<build-id>/` asset directory, then promotes `build-info.json` and
+`index.html`, purges BunnyCDN, and verifies every public object. Previous build
+directories deliberately remain valid for already-cached entry points. Fix and
+push `main`, then rerun the script if any guard fails; do not bypass the checks.
+Bunny must retain its editor HTML/build-info edge rule with zero edge and
+browser cache time so returning browsers revalidate the entry point; versioned
+assets can retain the long cache policy.
+
 ## What's actually running
 
 This is not a reimplementation of the badge — it is the **official EMF
@@ -94,12 +123,13 @@ Tildagon firmware and simulator running in the browser**:
 - **Firmware Python** — `system.scheduler`, `system.eventbus`, `app.App`,
   `events.input` … imported unmodified from the pinned firmware tree and run
   under [Pyodide](https://pyodide.org) (CPython in WebAssembly).
-- **Sim fakes** — the official `sim/fakes` shadow modules, with three files
+- **Sim fakes** — the official `sim/fakes` shadow modules, with a few files
   replaced for the browser (`overlay/`): `ctx.py` (wasmtime → native
   WebAssembly via the `chost` JS bridge), `_sim.py` (pygame window → canvas +
   DOM), `time.py` (wall clock → a host-controlled virtual clock, which is
   what makes pause/step/speed work), plus a tiny `pygame.py` stub for the
-  fakes that import it.
+  fakes that import it and a `requests.py` placeholder for firmware modules
+  whose network code is unavailable in the browser.
 
 Everything runs in a Web Worker, so a runaway edit (`while True:`) can never
 freeze the editor — a watchdog reboots the badge with the last good code.
@@ -166,9 +196,11 @@ and takes effect immediately.
 | Path | What |
 |---|---|
 | `build.sh` | assemble `dist/` (downloads pyodide + firmware + mpy-cross, pinned) |
+| `deploy.sh` | guarded production build, upload, purge and end-to-end verification |
+| `dist/build-info.json` | generated commit, dependency and build provenance |
 | `serve.py` | dev server with the right mime types + isolation headers |
 | `boot.py` | Pyodide-side bootstrap: sys.path, crash hook, scheduler boot, hot-swap |
-| `overlay/` | the three browser fakes + pygame stub (see above) |
+| `overlay/` | browser replacements and unavailable-platform stubs (see above) |
 | `src/sim-worker.js` | the worker: WASI shim, Pyodide boot, `chost` bridge |
 | `src/app.js` | the page: programs drawer + info chrome, badge, transport, watchdog |
 | `src/editor.js` | CodeMirror 6: scrub, colour swatch, pick-one, bool toggle, error pinning |
@@ -190,7 +222,7 @@ Real-hardware edge cases and recovery notes live in
 the editor for field debugging.
 
 Pinned versions: pyodide `314.0.2`, `badge-2024-software`
-`517f12c478ddef7bd86f277bd30c7f0ee6cb1874`, `@pybricks/mpy-cross-v6` `2.0.0`
+`66ebec007c625a486adfd2855f3563b5c9d8a726`, `@pybricks/mpy-cross-v6` `2.0.0`
 (emits pure-bytecode `.mpy` v6), CodeMirror packages in `package.json`.
 
 ## Credits

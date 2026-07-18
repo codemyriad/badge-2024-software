@@ -27,8 +27,9 @@ a Scientific American column from 1986. People have been making art with
 tiny programs for half a century. These are yours to continue: take one,
 drag its numbers until it feels like yours, rename it, show someone.
 
-*From the [protogon](https://github.com/codemyriad/protogon) project
-(`badge-demos` branch), which also carries the host simulator and the
-browser editor these run in. The editor runs the unmodified badge
-firmware — scheduler, event bus and ctx renderer — under Python-in-WebAssembly,
-so what you see in the browser is what the badge does.*
+*The demos began in the [protogon](https://github.com/codemyriad/protogon)
+project. Their maintained source, host simulator and browser editor now live
+in the [`livecoding-web`](https://github.com/codemyriad/badge-2024-software/tree/main/livecoding-web)
+directory of the Code Myriad Tildagon fork. The editor runs the unmodified
+badge firmware — scheduler, event bus and ctx renderer — under
+Python-in-WebAssembly, so what you see in the browser is what the badge does.*

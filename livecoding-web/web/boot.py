@@ -183,6 +183,7 @@ import asyncio
 # resolves the cycle by importing the scheduler first).
 from system.scheduler import scheduler
 from system.scheduler.events import RequestStartAppEvent, RequestStopAppEvent
+from system.capabilities.utils import get_manifest_from_compact_app_format
 from system.eventbus import eventbus
 from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 
@@ -471,6 +472,11 @@ def swap_app(src, carry=True, generation=None):
             _discard_new_tasks(previous_tasks)
             new, constructor_events = _instantiate_candidate(src, queue_before, generation)
             probe_events = _probe(new)
+        # Upstream's scheduler appends an app before parsing its compact CAP
+        # manifest. Validate that same parser while the swap is still a
+        # transaction, so malformed user metadata cannot stop the old app and
+        # leave a half-started replacement behind.
+        get_manifest_from_compact_app_format(new)
         # Keep the accepted source at LIVE_FILE so __file__, linecache and
         # tracebacks can show readable user code. reset_app uses _state["src"];
         # a rejected candidate must not replace this diagnostic copy.
