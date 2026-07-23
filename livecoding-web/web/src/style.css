@@ -246,6 +246,12 @@ body.drawer-open #btn-programs {
 }
 .info-btn:hover { background: var(--btn-hover); }
 
+#link-repo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 /* --- main layout -------------------------------------------------------------- */
 main {
   flex: 1;
