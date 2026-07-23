@@ -54,7 +54,7 @@ function versionBelow(v, min) {
   return false;
 }
 
-export function initFlash({ getCode, getName }) {
+export function initFlash({ getCode, getName, getNativeArtifacts = () => ({ needed: false, files: [] }) }) {
   const dialog = $("#flash-dialog");
   const mock = new URLSearchParams(location.search).has("mockserial");
 
@@ -65,7 +65,9 @@ export function initFlash({ getCode, getName }) {
     firmware: undefined, // reported version string, or null if unknown
     devices: [],
     pyFiles: [], // [{fname, payload}] — slimmed .py files of the project
-    cMods: [], // C modules in the project (block flashing until built)
+    cMods: [], // C modules in the project
+    nativeFiles: [], // [{fname, payload}] — compiled .mpy natives, when built
+    cUnbuilt: false, // C modules present but not built: flashing is blocked
     mpy: null, // Uint8Array | null — app.py compiled to app.mpy
     mpyError: null,
     chosen: null,
@@ -248,14 +250,17 @@ export function initFlash({ getCode, getName }) {
 
   // --- flash ---------------------------------------------------------------------
 
-  // The exact file set a flash would write: slimmed .py files, with app.py
-  // swapped for the compiled app.mpy when that format is chosen.
+  // The exact file set a flash would write: slimmed .py files (app.py swapped
+  // for the compiled app.mpy when that format is chosen) plus the compiled
+  // native .mpy modules.
   function flashFiles(useMpy) {
-    if (!useMpy) return state.pyFiles;
-    return [
-      { fname: "app.mpy", payload: state.mpy },
-      ...state.pyFiles.filter((f) => f.fname !== "app.py"),
-    ];
+    const py = useMpy
+      ? [
+          { fname: "app.mpy", payload: state.mpy },
+          ...state.pyFiles.filter((f) => f.fname !== "app.py"),
+        ]
+      : state.pyFiles;
+    return [...py, ...state.nativeFiles];
   }
 
   async function flash(token) {
@@ -357,6 +362,11 @@ export function initFlash({ getCode, getName }) {
       payload: te.encode(slimPython(text)),
     }));
     state.cMods = cModules(files).map((m) => m.name);
+    const native = getNativeArtifacts();
+    state.nativeFiles = native.needed && native.files
+      ? native.files.map((f) => ({ fname: f.fname, payload: f.payload }))
+      : [];
+    state.cUnbuilt = native.needed && !native.files;
     state.mpy = null;
     state.mpyError = null;
     let mpy = null;
@@ -496,8 +506,8 @@ export function initFlash({ getCode, getName }) {
   }
 
   function renderPick() {
-    const pyBytes = totalBytes(state.pyFiles);
-    const extraCount = state.pyFiles.length - 1;
+    const pyBytes = totalBytes(flashFiles(false));
+    const extraCount = state.pyFiles.length - 1 + state.nativeFiles.length;
     const extraNote = extraCount > 0 ? ` (+${extraCount} module file${extraCount === 1 ? "" : "s"})` : "";
     const devs = state.devices;
     const flashable = devs.filter((d) => d.writable && d.alen === 2);
@@ -543,7 +553,7 @@ export function initFlash({ getCode, getName }) {
     if (state.form.fmt === "mpy" && !state.mpy) state.form.fmt = "py";
     const useMpy = state.form.fmt === "mpy" && state.mpy;
     const overBudget = totalBytes(flashFiles(useMpy)) > EEPROM_BUDGET;
-    const cBlocked = state.cMods.length > 0;
+    const cBlocked = state.cUnbuilt;
 
     const fwv = parseVersion(state.firmware);
     const fwWarn =
@@ -583,10 +593,10 @@ export function initFlash({ getCode, getName }) {
         </details>
       </div>
       ${cBlocked
-        ? `<p class="flash-err">This project contains C module${state.cMods.length === 1 ? "" : "s"}
-           (${state.cMods.map(esc).join(", ")}) that must be compiled for the badge first —
-           native builds are coming to this editor; until then the project can't be
-           flashed from here.</p>`
+        ? `<p class="flash-err">This project's C module${state.cMods.length === 1 ? "" : "s"}
+           (${state.cMods.map(esc).join(", ")}) ${state.cMods.length === 1 ? "isn't" : "aren't"}
+           compiled yet — close this dialog and press <b>build for badge</b> in the bar
+           under the file tabs, then flash again.</p>`
         : ""}
       <button class="tbtn flash-primary" data-act="flash"
         ${state.chosen == null || overBudget || cBlocked ? "disabled" : ""}>

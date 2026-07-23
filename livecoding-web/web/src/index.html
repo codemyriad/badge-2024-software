@@ -81,6 +81,16 @@
         arrows / enter / esc press the badge buttons · point at the badge to tilt it
       </div>
 
+      <div id="sensor-row">
+        <div id="tilt-pad" tabindex="0" role="slider" aria-label="badge tilt — drag the dot, double-click to level, scroll to spin"
+             title="badge tilt: drag to hold an orientation · double-click to level · scroll to spin (gyro z)">
+          <span id="tilt-cross" aria-hidden="true"></span>
+          <span id="tilt-dot" aria-hidden="true"></span>
+        </div>
+        <span id="sensor-label">tilt</span>
+        <button id="btn-devmotion" hidden>📱 device tilt</button>
+      </div>
+
       <div id="transport">
         <button id="btn-pause" title="pause badge time" aria-label="Pause preview">❚❚</button>
         <button id="btn-step" title="advance one frame (50 ms)" aria-label="Advance one frame" disabled>⏭</button>

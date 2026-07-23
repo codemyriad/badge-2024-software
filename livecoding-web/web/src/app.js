@@ -24,6 +24,8 @@ import {
   cModuleTemplate,
   pyFallbackTemplate,
 } from "./files.js";
+import { buildProject, artifactFiles } from "./build.js";
+import { initSensors } from "./sensors.js";
 import { initLibrary } from "./library.js";
 import { initFlash } from "./flash.js";
 import { initBadge } from "./badge.js";
@@ -58,6 +60,7 @@ const BUTTONS = [
 // ---------------------------------------------------------------------------
 let worker = null;
 let workerReady = false;
+let sensors = null; // merged IMU sources (device motion / hover / tilt pad)
 // `runningSrc` belongs to the current Worker. `lastGoodSrc` is only recovery
 // history: carrying it across a Worker reboot is useful, but claiming that the
 // new Worker is already running it is not.
@@ -172,6 +175,8 @@ function buildBadge() {
   }
 
   // Pointer tilt = IMU. Hover moves a virtual bubble level toward the pointer.
+  // Routed through the sensors module so it can merge with the tilt pad and
+  // real device motion (hover wins while hovering, then releases).
   let rafPending = false;
   badge.addEventListener("pointermove", (ev) => {
     if (rafPending) return;
@@ -182,10 +187,10 @@ function buildBadge() {
       const nx = ((ev.clientX - r.left) / r.width - 0.5) * 2; // -1..1
       const ny = ((ev.clientY - r.top) / r.height - 0.5) * 2;
       // Tilt "toward" the pointer, in m/s^2 (badge apps expect ~±4.9 ≈ 30°).
-      send({ type: "acc", x: nx * 4.9, y: ny * 4.9 });
+      sensors?.setHover(nx * 4.9, ny * 4.9);
     });
   });
-  badge.addEventListener("pointerleave", () => send({ type: "acc", x: 0, y: 0 }));
+  badge.addEventListener("pointerleave", () => sensors?.setHover(null, null));
 }
 
 function setButton(i, down) {
@@ -322,6 +327,7 @@ function noteEditorSource(src, { run = true } = {}) {
   );
   if (!src.trim()) clearTimeout(captureTimer);
   renderRunState();
+  scheduleNativeBuildCheck(src);
 }
 
 function requestSwap(src, { trackDesired = true } = {}) {
@@ -1068,24 +1074,130 @@ function restoreDiagnosticForActiveFile() {
   }
 }
 
-// The explanatory line under the tabs whenever a C module is open (or the
-// project has C modules at all): where the file runs and what it becomes.
+// ---------------------------------------------------------------------------
+// Native build state — the project's C modules and their compiled .mpy
+// ---------------------------------------------------------------------------
+// Recomputed (debounced) on every project change: cached and prebuilt
+// artifacts are found automatically; actually invoking a compiler is always
+// an explicit Build click. The badge write paths consume nativeBuild.
+let nativeBuild = { status: "none" }; // none|checking|unbuilt|building|built|failed|unavailable
+let nativeBuildSeq = 0;
+let nativeBuildTimer = null;
+
+function scheduleNativeBuildCheck(bundle) {
+  clearTimeout(nativeBuildTimer);
+  nativeBuildTimer = setTimeout(() => refreshNativeBuild(bundle), 600);
+}
+
+async function refreshNativeBuild(bundle) {
+  const token = ++nativeBuildSeq;
+  const files = parseBundle(bundle);
+  if (!cModules(files).length) {
+    nativeBuild = { status: "none" };
+    updateFileHint();
+    return;
+  }
+  nativeBuild = { status: "checking" };
+  updateFileHint();
+  const result = await buildProject(files, { allowEndpoint: false });
+  if (token !== nativeBuildSeq) return;
+  nativeBuild = result || { status: "none" };
+  updateFileHint();
+}
+
+async function runNativeBuild() {
+  const bundle = getBundle();
+  const files = parseBundle(bundle);
+  if (!cModules(files).length) return;
+  const token = ++nativeBuildSeq;
+  nativeBuild = { status: "building", note: "starting…" };
+  updateFileHint();
+  const result = await buildProject(files, {
+    force: false,
+    onStatus: (note) => {
+      if (token === nativeBuildSeq && nativeBuild.status === "building") {
+        nativeBuild.note = note;
+        updateFileHint();
+      }
+    },
+  });
+  if (token !== nativeBuildSeq) return;
+  nativeBuild = result;
+  updateFileHint();
+  if (result.status === "built") {
+    const names = Object.keys(result.artifacts).join(", ");
+    logConsole(`✓ native build: ${names} (${result.source})`, "out");
+  } else if (result.status === "failed") {
+    for (const d of result.diagnostics) {
+      logConsole(
+        `✗ ${d.file ?? "native build"}:${d.line ?? "?"}: ${d.severity ?? "error"}: ${d.message}`,
+        "err"
+      );
+    }
+    if (result.rawOutput) logConsole(result.rawOutput, "err");
+    const first = result.diagnostics.find((d) => d.severity !== "warning") ||
+      result.diagnostics[0];
+    if (first && first.file) {
+      showDiagnosticFor(getBundle(), "compile", first.line, first.message, first.file);
+    }
+  } else if (result.status === "unavailable") {
+    logConsole(`✗ native build: ${result.reason}`, "err");
+  }
+}
+
+// The badge-ready artifact list, or null when the project's C modules aren't
+// built (callers show their own guidance).
+function nativeArtifactsForInstall() {
+  const files = parseBundle(getBundle());
+  if (!cModules(files).length) return { needed: false, files: [] };
+  if (nativeBuild.status === "built" && nativeBuild.artifacts) {
+    return { needed: true, files: artifactFiles(nativeBuild.artifacts) };
+  }
+  return { needed: true, files: null };
+}
+
+// The explanatory line under the tabs whenever the project has C modules:
+// what the active file becomes, where it runs, and the build state.
 function updateFileHint() {
   const hint = $("#file-hint");
   if (!hint) return;
+  const files = project.files;
+  const mods = cModules(files);
   const cMod = /^native\/([^/]+)\.c$/.exec(project.active);
-  if (cMod) {
-    const name = cMod[1];
-    const hasFallback = `${name}.py` in project.files;
-    hint.innerHTML =
-      `C module: compiles to <b>${name}.mpy</b> → <code>import ${name}</code> on the badge. ` +
-      (hasFallback
-        ? `The preview runs <b>${name}.py</b> instead (browsers can't run ESP32-S3 code).`
-        : `No <b>${name}.py</b> fallback — the preview can't run this module.`);
-    hint.hidden = false;
+  if (!cMod && !mods.length) {
+    hint.hidden = true;
     return;
   }
-  hint.hidden = true;
+
+  let explain = "";
+  if (cMod) {
+    const name = cMod[1];
+    const hasFallback = `${name}.py` in files;
+    explain =
+      `C module: compiles to <b>${name}.mpy</b> → <code>import ${name}</code> on the badge. ` +
+      (hasFallback
+        ? `The preview runs <b>${name}.py</b> instead (browsers can't run ESP32-S3 code). `
+        : `No <b>${name}.py</b> fallback — the preview can't run this module. `);
+  }
+
+  let buildHtml = "";
+  const s = nativeBuild.status;
+  if (s === "built") {
+    const src = nativeBuild.source === "cache" ? "cached" : nativeBuild.source;
+    buildHtml = `<span class="build-ok">✓ built for ESP32-S3 (${src})</span>`;
+  } else if (s === "building" || s === "checking") {
+    buildHtml = `<span class="build-busy">${s === "building" ? (nativeBuild.note || "building…") : "checking…"}</span>`;
+  } else if (s === "failed") {
+    buildHtml = `<span class="build-err">✗ build failed — see the marked line / console</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
+  } else if (s === "unavailable") {
+    buildHtml = `<span class="build-err">no compiler reachable</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
+  } else if (mods.length) {
+    buildHtml = `<span class="build-todo">not built yet</span> <button id="btn-native-build" class="tbtn build-btn">build for badge</button>`;
+  }
+
+  hint.innerHTML = explain + buildHtml;
+  hint.hidden = false;
+  $("#btn-native-build")?.addEventListener("click", () => void runNativeBuild());
 }
 
 // ---------------------------------------------------------------------------
@@ -1183,6 +1295,45 @@ function bindTransport() {
 }
 
 // ---------------------------------------------------------------------------
+// Sensors: the tilt pad + the "use device motion" toggle
+// ---------------------------------------------------------------------------
+function bindSensors() {
+  const pad = $("#tilt-pad");
+  const dot = $("#tilt-dot");
+  if (pad && dot) sensors.bindPad(pad, dot);
+
+  const btn = $("#btn-devmotion");
+  if (!btn) return;
+  if (!sensors.supported) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const paint = () => {
+    const on = sensors.deviceOn();
+    btn.classList.toggle("on", on);
+    btn.title = on
+      ? "using this device's motion sensors — tap to stop"
+      : "tilt the badge by tilting this device";
+    btn.setAttribute("aria-pressed", String(on));
+  };
+  paint();
+  btn.addEventListener("click", async () => {
+    if (sensors.deviceOn()) {
+      sensors.disableDevice();
+    } else {
+      try {
+        const granted = await sensors.enableDevice();
+        if (!granted) logConsole("device motion permission was denied", "err");
+      } catch (err) {
+        logConsole(`device motion unavailable: ${err?.message || err}`, "err");
+      }
+    }
+    paint();
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Chrome: programs drawer, info window, "new" button
 // ---------------------------------------------------------------------------
 let drawerReturnFocus = null;
@@ -1237,9 +1388,11 @@ function bindChrome({ newSnippet }) {
 // Wire-up
 // ---------------------------------------------------------------------------
 async function main() {
+  sensors = initSensors({ send });
   buildBadge();
   bindKeyboard();
   bindTransport();
+  bindSensors();
   const float = initFloat();
   const device = initDevice();
   // Authorizing a badge inside the flash (or on-badge) dialog adds a port
@@ -1325,6 +1478,7 @@ async function main() {
     // Picking a card loads it AND closes the drawer, so the code and badge are
     // immediately front and centre.
     onPicked: () => setDrawer(false),
+    getNativeArtifacts: nativeArtifactsForInstall,
     onFlashRequest: async (ref) => {
       // Cards are clickable while the first demo is still loading; until
       // library/flash exist there is nothing to flash yet.
@@ -1340,6 +1494,7 @@ async function main() {
   flash = initFlash({
     getCode: () => getBundle(),
     getName: () => library.currentName(),
+    getNativeArtifacts: nativeArtifactsForInstall,
   });
 
   // Long-running scripts keep evolving visually: refresh the running

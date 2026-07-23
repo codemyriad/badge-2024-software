@@ -25,7 +25,15 @@ const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
 // ---------------------------------------------------------------------------
 // pendingDown latches presses shorter than one Python poll interval (30 ms —
 // a fast tap or a synthetic click would otherwise vanish between polls).
-const input = { buttons: 0, pendingDown: 0, ax: 0, ay: 0 };
+// imu mirrors the badge's LSM6DS3: accelerometer m/s² + gyroscope deg/s,
+// resting face-up (az = +9.81, everything else 0).
+const input = {
+  buttons: 0,
+  pendingDown: 0,
+  ax: 0,
+  ay: 0,
+  imu: { ax: 0, ay: 0, az: 9.81, gx: 0, gy: 0, gz: 0 },
+};
 // paused = the user's transport pause; suspended = the page is hidden. Either
 // one freezes badge time, but they are independent bits so un-hiding the tab
 // can't clobber an explicit pause (and vice versa).
@@ -320,6 +328,18 @@ function makeChost(wasm, pyodideFS) {
       return bits;
     },
     acc: (i) => (i === 0 ? input.ax : input.ay),
+    // Full IMU for fakes/imu.py: [ax, ay, az, gx, gy, gz].
+    imu: (i) => {
+      const m = input.imu;
+      switch (i) {
+        case 0: return m.ax;
+        case 1: return m.ay;
+        case 2: return m.az;
+        case 3: return m.gx;
+        case 4: return m.gy;
+        default: return m.gz;
+      }
+    },
     nowMs,
 
     // Badge-pace accounting, fed by boot.py's frame hooks (seconds).
@@ -492,6 +512,21 @@ function handle(msg) {
     case "acc":
       input.ax = msg.x;
       input.ay = msg.y;
+      break;
+    case "imu":
+      // The page merges its sources (device sensors / hover / tilt pad) and
+      // sends one authoritative reading; _sim.acc mirrors x/y for the fakes
+      // that only know the 2-axis pointer tilt.
+      input.imu = {
+        ax: msg.ax ?? 0,
+        ay: msg.ay ?? 0,
+        az: msg.az ?? 9.81,
+        gx: msg.gx ?? 0,
+        gy: msg.gy ?? 0,
+        gz: msg.gz ?? 0,
+      };
+      input.ax = input.imu.ax;
+      input.ay = input.imu.ay;
       break;
     case "clock":
       nowMs(); // settle accumulated time under the old settings first

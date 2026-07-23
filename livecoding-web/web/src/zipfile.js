@@ -33,7 +33,8 @@ function dosDateTime(ts) {
   };
 }
 
-// files: [{name, text, at?}] -> Blob (application/zip)
+// files: [{name, text | bytes, at?}] -> Blob (application/zip). `bytes`
+// (a Uint8Array) wins over `text` — compiled .mpy artifacts are binary.
 export function makeZip(files) {
   const chunks = [];
   const central = [];
@@ -41,7 +42,7 @@ export function makeZip(files) {
 
   for (const f of files) {
     const nameB = te.encode(f.name);
-    const data = te.encode(f.text);
+    const data = f.bytes instanceof Uint8Array ? f.bytes : te.encode(f.text);
     const crc = crc32(data);
     const { time, date } = dosDateTime(f.at);
     const local = new DataView(new ArrayBuffer(30));

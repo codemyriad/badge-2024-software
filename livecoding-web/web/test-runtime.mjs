@@ -56,6 +56,7 @@ const chost = {
   nowMs: () => performance.now(),
   buttons: () => 0,
   acc: () => 0,
+  imu: (i) => (i === 2 ? 9.81 : 0),
   blit: noop,
   noteRender: noop,
   noteDraw: noop,

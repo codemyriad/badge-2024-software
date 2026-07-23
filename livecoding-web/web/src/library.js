@@ -152,6 +152,7 @@ export async function initLibrary({
   onFlashRequest,
   setEditable = () => {},
   badge = null, // the on-badge ops from badge.js (readApps/readApp/saveToBadge)
+  getNativeArtifacts = () => ({ needed: false, files: [] }),
 }) {
   const res = await fetch(`demos/demos.json?b=${BUILD}`);
   if (!res.ok) throw new Error(`${res.status} loading demos.json`);
@@ -163,6 +164,7 @@ export async function initLibrary({
     dirty: false,
     manifest,
   };
+  const nativeArtifacts = getNativeArtifacts;
 
   // Source pulled from (or last written to) the badge this session, keyed by app
   // name. switchTo()/resolveBaseline() read from here rather than re-hitting the
@@ -962,20 +964,20 @@ export async function initLibrary({
     const name = state.ref.name;
     const code = getCode();
     const projectFiles = parseBundle(code);
-    if (cModules(projectFiles).length) {
-      // Native modules need a successful build before they can land on the
-      // badge; the flash dialog owns that flow. Writing just the Python here
-      // would leave the app importing a module that isn't there.
-      toast("this project has C modules — use ⚡ Flash to build + install it");
+    const native = nativeArtifacts();
+    if (native.needed && !native.files) {
+      // Writing just the Python would leave the app importing a module that
+      // isn't there. The build bar under the file tabs owns compilation.
+      toast("build the C modules first — press “build for badge” under the file tabs");
       return;
     }
     badgeSavePending = true;
     updateToolbar();
     try {
-      await badge.saveToBadge(
-        name,
-        badgePyFiles(projectFiles).map(({ name: path, text }) => ({ path, text }))
-      );
+      await badge.saveToBadge(name, [
+        ...badgePyFiles(projectFiles).map(({ name: path, text }) => ({ path, text })),
+        ...(native.files || []).map((f) => ({ path: f.path, bytes: f.bytes })),
+      ]);
     } catch {
       return; // cancelled, or the dialog is showing the error
     } finally {
@@ -1041,8 +1043,14 @@ export async function initLibrary({
       return;
     }
     // Multi-file project: a zip holding the real file tree (app.py,
-    // native/*.c, fallbacks) — the downloadable "project source".
+    // native/*.c, fallbacks) — the downloadable "project source". Compiled
+    // .mpy artifacts ride along when built (ready to mpremote-copy), and are
+    // trivially regenerated from the C sources next to them.
     const zipped = names.map((name) => ({ name, text: files[name] }));
+    const native = nativeArtifacts();
+    for (const f of native.files || []) {
+      zipped.push({ name: f.fname, bytes: f.bytes });
+    }
     download(`${slug(currentName())}.zip`, makeZip(zipped));
   });
 
