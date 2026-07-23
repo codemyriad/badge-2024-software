@@ -141,6 +141,22 @@ assert.equal(store.getDraft("test:multi"), null);
 const exported = JSON.parse(store.exportAll());
 assert.equal(exported.version, 2);
 
+// Backup round trip: export -> wipe -> import restores projects with their
+// C files intact; a second import is a no-op (ids already present).
+{
+  const before = store.saveSnippet({ name: "roundtrip", code: bundle });
+  const backup = store.exportAll();
+  store.deleteSnippet(before.id);
+  assert.equal(store.getSnippet(before.id), null);
+  const { added } = store.importAll(backup);
+  assert.ok(added >= 1, "import restored at least the deleted project");
+  assert.equal(store.snippetBundle(store.getSnippet(before.id)), bundle);
+  const again = store.importAll(backup);
+  assert.equal(again.added, 0, "re-import adds nothing");
+  assert.throws(() => store.importAll("{"), /invalid JSON/);
+  assert.throws(() => store.importAll('{"format":"nope"}'), /unexpected format/);
+}
+
 // --- badge scripts: valid Python + binary-safe payloads -----------------------------
 
 assert.ok(isValidAppFileName("app.py"));

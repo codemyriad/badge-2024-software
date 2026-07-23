@@ -1099,6 +1099,7 @@ export async function initLibrary({
       }
     }
     files.push({ name: "snippets.json", text: store.exportAll() });
+    // (snippets.json is what "restore from a backup…" reads back.)
     download(
       `tildagon-snippets-${new Date().toISOString().slice(0, 10)}.zip`,
       makeZip(files)
@@ -1106,6 +1107,33 @@ export async function initLibrary({
     toast(`backed up ${snippets.length} snippet${snippets.length === 1 ? "" : "s"}`);
   });
 
+
+  // Restore = pick the snippets.json out of a backup zip (or the zip's
+  // sibling file) and merge it: existing ids are never overwritten, name
+  // collisions get a suffix. C-module projects come back files and all.
+  $("#menu-import")?.addEventListener("click", () => {
+    closeMenu();
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = ".json,application/json";
+    picker.addEventListener("change", async () => {
+      const file = picker.files?.[0];
+      if (!file) return;
+      try {
+        const { added, skipped } = store.importAll(await file.text());
+        buildMineCards();
+        toast(
+          added
+            ? `restored ${added} program${added === 1 ? "" : "s"}` +
+              (skipped ? ` (${skipped} already here)` : "")
+            : "nothing new in that backup"
+        );
+      } catch (err) {
+        toast(String(err?.message || err));
+      }
+    });
+    picker.click();
+  });
 
   // --- wiring ------------------------------------------------------------------
   saveBtn.addEventListener("click", save);

@@ -91,20 +91,25 @@ shadow your native module with the slow Python copy. The editor ships only
 
 ## Building
 
-Compiling C for the ESP32-S3 needs a cross-toolchain, pinned to match the
-firmware exactly (MicroPython v1.28.0, `.mpy` 6.3, `xtensawin`, ESP-IDF
-v5.5.1 GCC). The **build for badge** button looks for, in order:
+Compiling C for the ESP32-S3 needs a cross-toolchain pinned to match the
+firmware exactly (MicroPython v1.28.0, `.mpy` 6.3, `xtensawin`). The
+**build for badge** button looks for, in order:
 
 1. an artifact already built for exactly these sources (content-addressed
    cache — any change to any source rebuilds);
 2. a prebuilt artifact shipped with the site (the bundled demos);
-3. a compile service: run the editor locally (`web/serve.py`) with docker
-   available and builds happen on your machine in a sandboxed, pinned
-   container. See `livecoding-web/native-build/README.md`.
+3. **the in-browser compiler**: clang with the Xtensa backend, compiled to
+   WebAssembly, paired with MicroPython's own linker running under Python-
+   in-WASM. Your C never leaves the page. The first build downloads the
+   toolchain (~15 MB, cached by the browser); after that it's seconds,
+   and it works offline;
+4. a compile service, as a fallback: run the editor locally
+   (`web/serve.py`) with docker available and builds use the exact GCC
+   container that builds the firmware itself. See
+   `livecoding-web/native-build/README.md`.
 
-An in-browser compiler (clang compiled to WebAssembly with the Xtensa
-backend) is in the works — the goal is compiling entirely client-side,
-offline, no service anywhere.
+Both compilers produce interchangeable, firmware-accepted modules; the
+docker path is the byte-for-byte reference implementation.
 
 ## Compile errors
 

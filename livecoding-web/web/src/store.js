@@ -233,6 +233,56 @@ export function exportAll() {
   );
 }
 
+// Restore snippets from an exportAll() backup (v1 or v2). Existing ids win —
+// a restore never silently overwrites newer local work; colliding names get
+// the usual " 2" suffix. Returns {added, skipped}.
+export function importAll(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("not a snippets backup (invalid JSON)");
+  }
+  if (parsed?.format !== "tildagon-playground-snippets" || !Array.isArray(parsed.snippets)) {
+    throw new Error("not a snippets backup (unexpected format)");
+  }
+  const existing = listSnippets();
+  const byId = new Set(existing.map((s) => s.id));
+  let added = 0;
+  let skipped = 0;
+  for (const s of parsed.snippets) {
+    if (!s || typeof s.id !== "string" || typeof s.name !== "string" || typeof s.code !== "string") {
+      skipped++;
+      continue;
+    }
+    if (byId.has(s.id)) {
+      skipped++;
+      continue;
+    }
+    const record = { code: s.code };
+    if (s.files && typeof s.files === "object" && !Array.isArray(s.files)) {
+      const files = {};
+      for (const [name, body] of Object.entries(s.files)) {
+        if (typeof body === "string") files[name] = body;
+      }
+      if (Object.keys(files).length) record.files = files;
+    }
+    const all = listSnippets();
+    all.push({
+      id: s.id,
+      name: uniqueName(s.name),
+      ...record,
+      basedOn: typeof s.basedOn === "string" ? s.basedOn : null,
+      createdAt: Number(s.createdAt) || Date.now(),
+      updatedAt: Number(s.updatedAt) || Date.now(),
+    });
+    writeJson(SNIPPETS_KEY, all);
+    byId.add(s.id);
+    added++;
+  }
+  return { added, skipped };
+}
+
 // --- share links ----------------------------------------------------------------
 
 const b64urlDecode = (s) => {

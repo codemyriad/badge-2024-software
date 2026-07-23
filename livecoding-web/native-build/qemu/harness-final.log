@@ -1,0 +1,22 @@
+HARNESS qemu: /scratch/qemu-9.2.2/qemu/bin/qemu-system-xtensa -machine esp32s3 -m 8M -drive file=/scratch/flash-run.bin,if=mtd,format=raw -drive file=/scratch/qemu_efuse.bin,if=none,format=raw,id=efuse -global driver=nvram.esp32s3.efuse,property=drive,value=efuse -display none -monitor none -serial tcp:127.0.0.1:51055,server=on,wait=off
+HARNESS T0-boot-to-repl              PASS  
+HARNESS T0b-platform                 PASS  PLAT esp32 (name='micropython', version=(1, 28, 0, ''), _machine='Tildagon with ESP32S3', _mpy=11014, _build='tildagon', _thread='GIL')
+HARNESS T1-vfs-files                 PASS  ROOT ['apps', 'fastbad.mpy', 'fastbada.mpy', 'fastbadh.mpy', 'fastcode.mpy', 'fastcode2.mpy']
+APP ['app.py', 'fastcode.mpy']
+HARNESS T2-import-natmod-root        PASS  T2 42
+HARNESS T3-app-package-import        PASS  fastcode add: 42
+HARNESS T3b-natmod-from-appdir       PASS  T3B 42
+HARNESS T4-two-natmods               PASS  T4 42
+HARNESS T5-reimport                  PASS  T5 42
+HARNESS T6a-bad-version-mpy          PASS  T6A ValueError incompatible .mpy file
+T6AALIVE 42
+HARNESS T6b-wrong-arch-mpy           PASS  T6B ValueError incompatible .mpy arch
+T6BALIVE 42
+HARNESS T7-exception-propagation     PASS  T7 TypeError can't convert str to int
+T7ALIVE 42
+HARNESS T8-soft-reset-reimport       PASS  T8 42
+HARNESS SUMMARY: 12/12 passed
+HARNESS qemu: /scratch/qemu-9.2.2/qemu/bin/qemu-system-xtensa -machine esp32s3 -m 8M -drive file=/scratch/flash-run.bin,if=mtd,format=raw -drive file=/scratch/qemu_efuse.bin,if=none,format=raw,id=efuse -global driver=nvram.esp32s3.efuse,property=drive,value=efuse -display none -monitor none -serial tcp:127.0.0.1:51055,server=on,wait=off
+HARNESS T0-boot-to-repl              PASS  
+HARNESS T9-truncated-mpy             FINDING  import of 50-byte truncated .mpy hangs in an uninterruptible C loop (upstream v1.28.0 py/persistentcode.c read_uint() never sees EOF; .mpy files are trusted input upstream). GDB backtrace: RESULTS.md
+HARNESS SUMMARY: 2/2 passed

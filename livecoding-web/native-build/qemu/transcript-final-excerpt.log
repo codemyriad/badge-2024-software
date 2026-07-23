@@ -1,0 +1,140 @@
+
+[HARNESS] connected to serial
+I (182) esp_psram: Found 8MB PSRAM device
+I (183) esp_psram: Speed: 80MHz
+I (183) cpu_start: Multicore app
+I (185) esp_psram: SPI SRAM memory test OK
+I (194) cpu_start: Pro cpu start user code
+I (194) cpu_start: cpu freq: 240000000 Hz
+I (194) app_init: Application information:
+I (194) app_init: Project name:     micropython
+I (194) app_init: App version:      fe4f597
+I (194) app_init: Compile time:     Jul 23 2026 22:42:35
+I (194) app_init: ELF file SHA256:  bf66db485...
+I (194) app_init: ESP-IDF:          v5.5.1
+I (194) efuse_init: Min chip rev:     v0.0
+I (194) efuse_init: Max chip rev:     v0.99 
+I (194) efuse_init: Chip rev:         v0.3
+I (194) heap_init: Initializing. RAM available for dynamic allocation:
+I (194) heap_init: At 3FCB1960 len 00037DB0 (223 KiB): RAM
+I (194) heap_init: At 3FCE9710 len 00005724 (21 KiB): RAM
+I (195) heap_init: At 600FE060 len 00001F78 (7 KiB): RTCRAM
+I (195) esp_psram: Adding pool of 8055K of PSRAM memory to heap allocator
+I (196) spi_flash: detected chip: gd
+I (196) spi_flash: flash io: dio
+W (196) legacy_touch_driver: legacy touch driver is deprecated, please migrate to use driver/touch_sens.h
+W (196) pcnt(legacy): legacy driver is deprecated, please migrate to `driver/pulse_cnt.h`
+I (196) sleep_gpio: Configure to isolate all GPIO pins in sleep state
+I (197) sleep_gpio: Enable automatic switching of GPIO sleep configuration
+I (197) coexist: coex firmware version: b0bcc39
+I (197) coexist: coexist rom version e7ae62f
+I (198) main_task: Started on CPU0
+I (198) esp_psram: Reserving pool of 32K of internal memory for DMA/internal allocations
+I (198) main_task: Calling app_main()
+E (16608) flow3r-imu: i2c read fail: ESP_FAIL
+E (16618) flow3r-imu: Error [-2] : Communication failure error. It occurs due to read/write operation failure and also due to power failure during communication
+E (16618) st3m-imu: IMU init failed: ESP_FAIL
+I (17118) main_task: Returned from app_main()
+I (17138) pp: pp rom version: e7ae62f
+I (17138) net80211: net80211 rom version: e7ae62f
+I (17168) wifi:wifi driver task: 3fcee4d0, prio:23, stack:6144, core=0
+I (17168) wifi:wifi firmware version: 14da9b7
+I (17168) wifi:wifi certification version: v7.0
+I (17168) wifi:config NVS flash: enabled
+I (17168) wifi:config nano formatting: enabled
+I (17168) wifi:Init data frame dynamic rx buffer num: 32
+I (17178) wifi:Init static rx mgmt buffer num: 5
+I (17178) wifi:Init management short buffer num: 32
+I (17178) wifi:Init dynamic tx buffer num: 32
+I (17178) wifi:Init static tx FG buffer num: 2
+I (17178) wifi:Init static rx buffer size: 1600
+I (17178) wifi:Init static rx buffer num: 10
+I (17178) wifi:Init dynamic rx buffer num: 32
+I (17178) wifi_init: rx ba win: 6
+I (17178) wifi_init: accept mbox: 6
+I (17178) wifi_init: tcpip mbox: 32
+I (17178) wifi_init: udp mbox: 6
+I (17178) wifi_init: tcp mbox: 6
+I (17178) wifi_init: tcp tx win: 5760
+I (17178) wifi_init: tcp rx win: 5760
+I (17178) wifi_init: tcp mss: 1440
+Registered async event handler for RequestForegroundPushEvent: _Scheduler - _handle_request_foreground_push
+Registered async event handler for RequestForegroundPopEvent: _Scheduler - _handle_request_foreground_pop
+Registered async event handler for ReplaceAccessibiltiyHandlerEvent: _Scheduler - _handle_new_a11y_handler
+Registered async event handler for RequestStartAppEvent: _Scheduler - _handle_start_app
+Registered async event handler for RequestStopAppEvent: _Scheduler - _handle_stop_app
+
+[HARNESS->] b'\x03'
+
+[HARNESS->] b'\r\n'
+Traceback (most recent call last):
+  File "main.py", line 6, in <module>
+  File "system/hexpansion/app.py", line 23, in <module>
+  File "app_components/__init__.py", line 1, in <module>
+  File "app_components/dialog.py", line 10, in <module>
+  File "app_components/tokens.py", line 3, in <module>
+  File "frontboards/utils.py", line 40, in detect_frontboard
+  File "system/hexpansion/util.py", line 13, in detect_eeprom_addr
+KeyboardInterrupt: 
+MicroPython v1.28.0-dirty on 2026-07-23; Tildagon with ESP32S3
+Type "help()" for more information.
+>>> 
+[HARNESS->] b'\r\n'
+
+>>> 
+>>> 
+[HARNESS->] b'\r\x03'
+
+[HARNESS->] b'\x01'
+
+>>> 
+>>> 
+raw REPL; CTRL-B to exit
+>
+[HARNESS] raw REPL entered
+
+[HARNESS->] b"import sys, os\nprint('PLAT', sys.platform, sys.implementation)\x04"
+OKPLAT esp32 (name='micropython', version=(1, 28, 0, ''), _machine='Tildagon with ESP32S3', _mpy=11014, _build='tildagon', _thread='GIL')
+>
+[HARNESS->] b"import os\nprint('ROOT', sorted(os.listdir('/')))\nprint('APP', sorted(os.listdir('/apps/fastcodetest')))\x04"
+OKROOT ['apps', 'fastbad.mpy', 'fastbada.mpy', 'fastbadh.mpy', 'fastcode.mpy', 'fastcode2.mpy']
+APP ['app.py', 'fastcode.mpy']
+>
+[HARNESS->] b"import fastcode\nprint('T2', fastcode.add(20, 22))\x04"
+OKT2 42
+>
+[HARNESS->] b'import apps.fastcodetest.app\x04'
+OKfastcode add: 42
+>
+[HARNESS->] b"import sys\ndel sys.modules['fastcode']\nsys.path.insert(0, '/apps/fastcodetest')\nimport fastcode\nprint('T3B', fastcode.add(20, 22))\nsys.path.pop(0)\n\x04"
+OKT3B 42
+>
+[HARNESS->] b"import fastcode2\nprint('T4', fastcode2.mul(6, 7))\x04"
+OKT4 42
+>
+[HARNESS->] b"import sys\ndel sys.modules['fastcode']\nimport fastcode\nprint('T5', fastcode.add(40, 2))\x04"
+OKT5 42
+>
+[HARNESS->] b"try:\n    import fastbadh\nexcept Exception as e:\n    print('T6A', type(e).__name__, e)\nprint('T6AALIVE', 6*7)\n\x04"
+OKT6A ValueError incompatible .mpy file
+T6AALIVE 42
+>
+[HARNESS->] b"try:\n    import fastbada\nexcept Exception as e:\n    print('T6B', type(e).__name__, e)\nprint('T6BALIVE', 6*7)\n\x04"
+OKT6B ValueError incompatible .mpy arch
+T6BALIVE 42
+>
+[HARNESS->] b"try:\n    fastcode.add(1, 'x')\nexcept TypeError as e:\n    print('T7 TypeError', e)\nprint('T7ALIVE', fastcode.add(21, 21))\n\x04"
+OKT7 TypeError can't convert str to int
+T7ALIVE 42
+>
+[HARNESS] issuing soft reset (Ctrl-D in raw REPL)
+
+[HARNESS->] b'\x04'
+OK
+MPY: soft reboot
+raw REPL; CTRL-B to exit
+>
+[HARNESS->] b"import fastcode\nprint('T8', fastcode.add(2, 40))\x04"
+OKT8 42
+>
+[HARNESS] shutting down qemu

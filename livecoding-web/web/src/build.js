@@ -141,6 +141,115 @@ async function fetchPrebuilt(key) {
   }
 }
 
+// --- the in-browser compiler (clang.wasm in a dedicated worker) ----------------
+
+const TOOLCHAIN_URL = "/toolchains/clang-xtensa-v1/MANIFEST.json";
+let browserProbe = null; // {at, available}
+let clangWorker = null;
+let clangWorkerIdleTimer = null;
+let compileSeq = 0;
+const pendingCompiles = new Map(); // id -> {resolve, onStatus}
+
+// Is the browser toolchain bundle reachable? (Served same-origin: on the
+// deployed site directly, locally through serve.py's caching proxy.)
+export async function probeBrowserToolchain() {
+  if (browserProbe && Date.now() - browserProbe.at < ENDPOINT_PROBE_TTL) {
+    return browserProbe.available;
+  }
+  let available = false;
+  try {
+    const r = await fetch(TOOLCHAIN_URL, { method: "GET" });
+    available = r.ok;
+  } catch {
+    available = false;
+  }
+  browserProbe = { at: Date.now(), available };
+  return available;
+}
+
+function ensureClangWorker() {
+  if (clangWorker) return clangWorker;
+  const BUILD_TAG = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
+  clangWorker = new Worker(
+    new URL(`./clang-worker.js?b=${BUILD_TAG}`, import.meta.url),
+    { type: "module" }
+  );
+  clangWorker.onmessage = (ev) => {
+    const msg = ev.data;
+    const pending = pendingCompiles.get(msg.id);
+    if (!pending) return;
+    if (msg.type === "progress") pending.onStatus(msg.note);
+    else if (msg.type === "result") {
+      pendingCompiles.delete(msg.id);
+      pending.resolve(msg.response);
+    }
+  };
+  clangWorker.onerror = () => {
+    // Fail every in-flight compile; the worker respawns on the next build.
+    for (const [id, pending] of pendingCompiles) {
+      pendingCompiles.delete(id);
+      pending.resolve({
+        success: false, artifacts: {}, diagnostics: [],
+        rawOutput: "", error: "the compiler worker crashed",
+      });
+    }
+    clangWorker?.terminate();
+    clangWorker = null;
+  };
+  return clangWorker;
+}
+
+function scheduleClangWorkerTeardown() {
+  clearTimeout(clangWorkerIdleTimer);
+  // The booted toolchain holds ~200 MB of memory; drop it after idling.
+  // The browser HTTP cache makes the next boot cheap.
+  clangWorkerIdleTimer = setTimeout(() => {
+    if (pendingCompiles.size === 0 && clangWorker) {
+      clangWorker.terminate();
+      clangWorker = null;
+    }
+  }, 5 * 60000);
+}
+
+// First build includes the one-time toolchain download; later ones are pure
+// compute. Either way a compile that exceeds the budget kills the worker —
+// hostile input (macro bombs, include cycles clang's limits miss) must not
+// wedge a tab forever.
+const BROWSER_COMPILE_TIMEOUT_MS = 180000;
+
+function compileInBrowser(request, onStatus) {
+  return new Promise((resolve) => {
+    const id = ++compileSeq;
+    const timer = setTimeout(() => {
+      if (!pendingCompiles.delete(id)) return;
+      clangWorker?.terminate();
+      clangWorker = null;
+      resolve({
+        success: false,
+        artifacts: {},
+        diagnostics: [{
+          file: null, line: null, column: null, severity: "error",
+          message: "native build timed out after 3 minutes and was stopped",
+        }],
+        rawOutput: "",
+      });
+    }, BROWSER_COMPILE_TIMEOUT_MS);
+    pendingCompiles.set(id, {
+      onStatus,
+      resolve: (response) => {
+        clearTimeout(timer);
+        scheduleClangWorkerTeardown();
+        resolve(response);
+      },
+    });
+    ensureClangWorker().postMessage({
+      type: "compile",
+      id,
+      modules: request.modules,
+    });
+  });
+}
+
 let endpointProbe = null; // {at, result}
 const ENDPOINT_PROBE_TTL = 60000;
 
@@ -235,6 +344,29 @@ export async function buildProject(
   if (!allowEndpoint) return { status: "unbuilt", key };
 
   onStatus("looking for a compiler…");
+
+  // Preferred: compile entirely in this browser (clang.wasm + MicroPython's
+  // linker under Pyodide) — works offline, on the static site, everywhere.
+  if (await probeBrowserToolchain()) {
+    const response = await compileInBrowser(request, onStatus);
+    if (response && response.success && validArtifacts(request, response.artifacts)) {
+      storeCachedBuild(key, response);
+      return { status: "built", key, artifacts: response.artifacts, toolchain: response.toolchain, source: "browser" };
+    }
+    // A structured compile failure is authoritative — the user's code is
+    // wrong, and the endpoint would say the same thing.
+    if (response && (response.diagnostics?.length || !response.error)) {
+      return {
+        status: "failed",
+        key,
+        diagnostics: Array.isArray(response?.diagnostics) ? response.diagnostics : [],
+        rawOutput: typeof response?.rawOutput === "string" ? response.rawOutput : "",
+      };
+    }
+    // Infrastructure trouble (toolchain fetch/boot failed): fall through to
+    // the compile endpoint if one exists.
+  }
+
   const endpoint = await probeEndpoint();
   if (!endpoint) {
     return {
@@ -242,11 +374,11 @@ export async function buildProject(
       key,
       reason:
         "No native compiler is reachable from this page yet. Run the editor " +
-        "locally (web/serve.py + docker) to compile C modules, or wait for " +
-        "the in-browser compiler.",
+        "locally (web/serve.py + docker) to compile C modules, or retry once " +
+        "the in-browser compiler finishes downloading.",
     };
   }
-  onStatus("compiling for ESP32-S3…");
+  onStatus("compiling for ESP32-S3 (build service)…");
   let response;
   try {
     response = await compileViaEndpoint(request);
