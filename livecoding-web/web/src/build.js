@@ -25,7 +25,9 @@ import { cModules } from "./files.js";
 
 // Bumping this string invalidates every cached/prebuilt artifact. It pins:
 // target arch, .mpy format, MicroPython revision, toolchain container.
-export const TOOLCHAIN_ID = "xtensawin-mpy6.3-mp1.28.0-idf5.5.1";
+// MUST match native-build/build_natmod.py's TOOLCHAIN_ID — the two sides
+// content-address artifacts identically (see artifactKey).
+export const TOOLCHAIN_ID = "idf-v5.5.1+micropython-v1.28.0+xtensawin+mpy-6.3";
 
 const CACHE_KEY = "tlp.natmods.v1";
 const MAX_CACHED = 20;
@@ -65,10 +67,16 @@ export function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
+// Byte-identical to build_natmod.py's request_hash(): sha256 over
+// {"modules":[{name, sources(sorted)} sorted by name],"toolchainId":ID}
+// serialized with sorted keys, compact separators, raw UTF-8.
 export async function artifactKey(files) {
   const request = buildRequest(files);
   if (!request) return null;
-  const text = canonicalJson({ request, toolchain: TOOLCHAIN_ID });
+  const modules = [...request.modules].sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+  );
+  const text = canonicalJson({ modules, toolchainId: TOOLCHAIN_ID });
   const digest = await crypto.subtle.digest(
     "SHA-256",
     new TextEncoder().encode(text)

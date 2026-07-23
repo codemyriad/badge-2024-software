@@ -23,6 +23,7 @@ import {
   moduleNameError,
   cModuleTemplate,
   pyFallbackTemplate,
+  ensureImportShim,
 } from "./files.js";
 import { buildProject, artifactFiles } from "./build.js";
 import { initSensors } from "./sensors.js";
@@ -1005,6 +1006,9 @@ function promptNewModule(kind) {
     alert(err);
     return;
   }
+  // The app's folder isn't importable on the badge by default; give app.py
+  // the sys.path shim so "import <module>" works there too.
+  project.files[MAIN_FILE] = ensureImportShim(project.files[MAIN_FILE] ?? "");
   if (kind === "c") {
     const cPath = `native/${trimmed}.c`;
     const pyPath = `${trimmed}.py`;

@@ -164,6 +164,29 @@ export function badgePyFiles(files) {
 
 // --- templates ----------------------------------------------------------------
 
+// On the badge an app is imported as a package ("apps.<name>.app", or
+// "hexpansion_<port>.app" from a mounted hexpansion) and its directory is
+// NOT on sys.path — so a sibling module (fastcode.mpy, helpers.py) wouldn't
+// be importable. This shim derives the app's directory from __name__, which
+// works identically for app.py and compiled app.mpy. In the editor preview
+// __name__ is "__live__" (no dot) and /live is already importable, so the
+// shim is a no-op there.
+export const SYS_PATH_SHIM = `# Make this app's own modules importable on the badge (its folder isn't on
+# sys.path there; harmless in the editor preview).
+import sys
+if "." in __name__:
+    _d = "/" + __name__.rsplit(".", 1)[0].replace(".", "/")
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+`;
+
+// Prepend the shim to an app.py that doesn't have one yet. Idempotent-ish:
+// any source already inserting into sys.path is left alone.
+export function ensureImportShim(appSource) {
+  if (appSource.includes("sys.path")) return appSource;
+  return SYS_PATH_SHIM + "\n" + appSource;
+}
+
 // A new C module: MicroPython's dynamic-runtime API, ready to compile. The
 // mpy_init signature matches py/dynruntime.h in MicroPython v1.28 (the badge
 // firmware pin) — older 0-arg examples found online will not build.

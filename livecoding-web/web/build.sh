@@ -191,6 +191,32 @@ for name in os.listdir(demos_dir):
     else:
         n, title, blurb = 999, name, ""
     shutil.copy(app, os.path.join(out, f"{name}.py"))
+    # Multi-file demos (C native modules + their fallbacks): ship a bundle
+    # JSON next to the plain app.py. The serialization mirrors web/src/files.js
+    # makeBundle() BYTE-FOR-BYTE (app.py first, rest sorted, compact JSON) —
+    # the editor compares bundle strings for dirty tracking, so a shipped
+    # bundle that re-serializes differently would open as instantly edited.
+    demo_dir = os.path.join(demos_dir, name)
+    extra = {}
+    for fn in sorted(os.listdir(demo_dir)):
+        if fn.endswith(".py") and fn != "app.py":
+            extra[fn] = open(os.path.join(demo_dir, fn)).read()
+    native_dir = os.path.join(demo_dir, "native")
+    if os.path.isdir(native_dir):
+        for fn in sorted(os.listdir(native_dir)):
+            if fn.endswith((".c", ".h")):
+                extra[f"native/{fn}"] = open(os.path.join(native_dir, fn)).read()
+    is_bundle = bool(extra)
+    if is_bundle:
+        ordered = {"app.py": open(app).read()}
+        for key in sorted(extra):
+            ordered[key] = extra[key]
+        bundle = json.dumps(
+            {"__tlp_files__": 1, "files": ordered},
+            separators=(",", ":"), ensure_ascii=False,
+        )
+        with open(os.path.join(out, f"{name}.json"), "w") as f:
+            f.write(bundle)
     # Bundled gallery thumbnail: an emulator-captured frame, committed next
     # to the demo (regenerate via renderPreviewPack — see web/README.md).
     preview = os.path.join(demos_dir, name, "preview.png")
@@ -198,7 +224,10 @@ for name in os.listdir(demos_dir):
         shutil.copy(preview, os.path.join(out, f"{name}.png"))
     else:
         missing_previews.append(name)
-    entries.append({"id": name, "n": n, "title": title, "blurb": blurb})
+    entry = {"id": name, "n": n, "title": title, "blurb": blurb}
+    if is_bundle:
+        entry["files"] = True
+    entries.append(entry)
 entries.sort(key=lambda e: e["n"])
 with open(os.path.join(out, "demos.json"), "w") as f:
     json.dump(entries, f, indent=1)
@@ -265,6 +294,32 @@ EOF
 
 # --- 3c. hardware bring-up notes ------------------------------------------------
 cp "$HERE/hardware-notes.md" "$DIST/hardware-notes.md"
+cp "$HERE/c-modules.md" "$DIST/c-modules.md"
+
+# --- 3c. prebuilt native artifacts (demo C modules) --------------------------------
+# Demos with native/ C modules ship their compiled .mpy as content-addressed
+# natmods/<key>.json so the deployed (static, serverless) site can flash them
+# with zero compile infrastructure. Building needs docker + the pinned IDF
+# image; when absent we fall back to whatever native-build/out/ already holds.
+echo ">> prebuilt native artifacts"
+mkdir -p "$DIST/natmods"
+NATIVE_BUILD_DIR="$HERE/../native-build"
+if docker info >/dev/null 2>&1; then
+  python3 "$NATIVE_BUILD_DIR/prebuild_demos.py" \
+    || { echo "   ERROR: demo native build failed"; exit 1; }
+else
+  echo "   docker unavailable: shipping existing native-build/out/ artifacts as-is"
+fi
+if compgen -G "$NATIVE_BUILD_DIR/out/*.json" >/dev/null; then
+  cp "$NATIVE_BUILD_DIR/out/"*.json "$DIST/natmods/"
+  echo "   $(ls "$DIST/natmods" | wc -l) artifact(s)"
+else
+  # A bundle demo without its artifact means the deployed site can't flash it.
+  if grep -q '"files": true' "$DIST/demos/demos.json" 2>/dev/null ||
+     grep -q '"files":true' "$DIST/demos/demos.json" 2>/dev/null; then
+    echo "   WARNING: bundle demos exist but no prebuilt artifacts were found"
+  fi
+fi
 
 # --- 4. bundle the JS -----------------------------------------------------------
 echo ">> bundling editor + app (esbuild)"

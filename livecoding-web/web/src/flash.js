@@ -267,7 +267,7 @@ export function initFlash({ getCode, getName, getNativeArtifacts = () => ({ need
     if (!isCurrent(token) || state.phase !== "pick") return;
     const dev = state.devices.find((d) => d.port === state.chosen);
     const client = state.client;
-    if (!dev || !client || state.cMods.length) return;
+    if (!dev || !client || state.cUnbuilt) return;
     const useMpy = state.form.fmt === "mpy" && state.mpy;
     const files = flashFiles(useMpy);
     const vid = parseHex(state.form.vid, DEFAULT_VID);

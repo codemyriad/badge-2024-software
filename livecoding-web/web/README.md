@@ -3,8 +3,16 @@
 A live code editor for the badge: your MicroPython running in a web page next
 to its source, redrawing as you type — no run button, no reload, no install.
 Break the code and the badge keeps running the last working version while the
-error is pinned to the offending line. The fifteen demos in the parent folder
+error is pinned to the offending line. The sixteen demos in the parent folder
 are just starting points — open one, or start blank.
+
+Projects can be **multi-file**, including **C native modules**: `＋ → C
+module` in the file tab bar creates `native/<name>.c` (compiled to a
+`<name>.mpy` the badge imports at runtime — no firmware reflash) plus a
+plain-Python simulator fallback the preview runs. User guide:
+[`c-modules.md`](c-modules.md) · pipeline/architecture:
+[`../NATIVE-MODULES.md`](../NATIVE-MODULES.md) · build service:
+[`../native-build/README.md`](../native-build/README.md).
 
 Direct-manipulation editing: **drag** any number literal to change it, or
 **double-click** it (**tap** on a touchscreen) for a slider; **tap** a colour

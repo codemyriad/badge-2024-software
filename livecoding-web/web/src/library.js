@@ -124,7 +124,14 @@ function parseHash(hash, manifest) {
   return null;
 }
 
-const slimKb = (src) => `${(utf8Length(slimPython(src)) / 1024).toFixed(1)} KB`;
+// Bundle-aware size caption: what the badge-bound Python would weigh.
+const slimKb = (src) => {
+  const total = badgePyFiles(parseBundle(src)).reduce(
+    (n, f) => n + utf8Length(slimPython(f.text)),
+    0
+  );
+  return `${(total / 1024).toFixed(1)} KB`;
+};
 
 // Card meta dates read like the design: "today", "yesterday", "3d ago",
 // then "May 20" (with the year once it isn't this one).
@@ -192,11 +199,14 @@ export async function initLibrary({
 
   // Demo sources, fetched once up front: cards need sizes, duplicate needs
   // code, switching becomes instant, and the preview pre-generator needs
-  // something to run. ~50 KB total, same-origin, cached.
+  // something to run. ~50 KB total, same-origin, cached. Multi-file demos
+  // (entry.files) ship a canonical bundle JSON instead of a bare .py — kept
+  // as TEXT: bundle strings are compared byte-wise for dirty tracking.
+  const demoUrl = (d) => `demos/${d.id}.${d.files ? "json" : "py"}?b=${BUILD}`;
   const srcCache = new Map();
   const prefetchDone = Promise.allSettled(
     manifest.map((d) =>
-      fetch(`demos/${d.id}.py?b=${BUILD}`)
+      fetch(demoUrl(d))
         .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${r.status}`))))
         .then((text) => srcCache.set(d.id, text))
     )
@@ -592,7 +602,8 @@ export async function initLibrary({
     switch (ref.kind) {
       case "demo": {
         if (srcCache.has(ref.id)) return srcCache.get(ref.id);
-        const r = await fetch(`demos/${ref.id}.py?b=${BUILD}`);
+        const entry = manifest.find((d) => d.id === ref.id);
+        const r = await fetch(demoUrl(entry || { id: ref.id }));
         if (!r.ok) throw new Error(`${r.status} loading demo ${ref.id}`);
         const text = await r.text();
         srcCache.set(ref.id, text);

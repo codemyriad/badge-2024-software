@@ -182,4 +182,31 @@ for (const [fname, text] of [["write.py", writeScript], ["flash.py", flashScript
   execFileSync("python3", ["-c", `compile(open(${JSON.stringify(p)}).read(), "s", "exec")`]);
 }
 
+// --- client/server artifact-key parity ------------------------------------------
+// The editor looks up prebuilt artifacts by the SAME content address the
+// server writes them under; a drift here silently breaks every prebuilt
+// lookup. Compute the key both ways and compare.
+{
+  const { artifactKey } = await import("./src/build.js");
+  const project = {
+    [MAIN_FILE]: "import fastcode\n",
+    "native/fastcode.c": '#include "py/dynruntime.h"\n// é unicode too\n',
+    "native/util.h": "#define X 1\n",
+    "native/zmod.c": "// second module\n",
+  };
+  const clientKey = await artifactKey(project);
+  const py = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(new URL("../native-build", import.meta.url).pathname)})
+from build_natmod import request_hash
+modules = [
+    {"name": "fastcode", "sources": {"native/fastcode.c": ${JSON.stringify(project["native/fastcode.c"])}, "native/util.h": ${JSON.stringify(project["native/util.h"])}}},
+    {"name": "zmod", "sources": {"native/zmod.c": ${JSON.stringify(project["native/zmod.c"])}, "native/util.h": ${JSON.stringify(project["native/util.h"])}}},
+]
+print(request_hash(modules))
+`;
+  const serverKey = execFileSync("python3", ["-c", py]).toString().trim();
+  assert.equal(clientKey, serverKey, "client artifactKey must equal server request_hash");
+}
+
 console.log("PASS: multi-file project model (bundles, names, store, badge scripts)");
