@@ -220,7 +220,8 @@ export function initBadge({ mock = false } = {}) {
       });
     },
 
-    // Write source back to /apps/<name>/app.py + reboot. -> {stage,ok,bytes}.
+    // Write an app's files back to /apps/<name>/ + reboot. `source` is a
+    // string (app.py only) or [{path, text|bytes}]. -> {stage,ok,bytes,files}.
     saveToBadge(name, source) {
       return run({
         title: `save “${name}” to the badge`,
@@ -233,7 +234,7 @@ export function initBadge({ mock = false } = {}) {
             onEvent: (ev) => {
               if (ev.ok === false) log(`✗ ${ev.stage}: ${ev.error}`, "err");
               else if (ev.stage === "space") log(`✓ ${ev.free} bytes free on the badge`);
-              else if (ev.stage === "write") log(`✓ app.py written + read back (${ev.bytes} bytes)`);
+              else if (ev.stage === "file") log(`✓ ${ev.path} written + read back (${ev.bytes} bytes)`);
             },
           }),
       });

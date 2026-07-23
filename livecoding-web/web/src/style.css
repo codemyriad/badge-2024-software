@@ -682,6 +682,114 @@ main {
 }
 #run-status[hidden] { display: none; }
 
+/* --- project file tabs ----------------------------------------------------- */
+#file-tabs {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 6px 12px 0;
+  border-bottom: 1px solid var(--line-07);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  background: rgba(255, 255, 255, 0.015);
+}
+#file-tabs[hidden] { display: none; }
+.file-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 7px 7px 0 0;
+  background: none;
+  color: #9a9a94;
+  font: 500 12.5px/1.2 var(--mono, ui-monospace, monospace);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.file-tab:hover { color: #d5d5cf; background: rgba(255, 255, 255, 0.04); }
+.file-tab.active {
+  color: #f0f0ec;
+  background: var(--editor-bg);
+  border-color: var(--line-07);
+  position: relative;
+}
+.file-tab.active::after {
+  /* cover the tab bar's bottom border so the active tab joins the editor */
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 1px;
+  background: var(--editor-bg);
+}
+.file-tab .file-tab-c { color: #82aaff; }
+.file-tab.active .file-tab-c { color: #a9c5ff; }
+.file-tab.has-error { color: #e07a7a; }
+.file-tab.has-error::before {
+  content: "●";
+  font-size: 8px;
+  color: #e07a7a;
+}
+.file-tab-close {
+  font-size: 10px;
+  color: #6f6f69;
+  padding: 2px 3px;
+  border-radius: 4px;
+}
+.file-tab-close:hover { color: #e07a7a; background: rgba(224, 122, 122, 0.12); }
+.file-add { position: relative; display: inline-flex; }
+.file-add-btn { font-size: 14px; padding: 4px 10px; color: #7d7d78; }
+.file-add-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 30;
+  min-width: 240px;
+  background: #1d1d1d;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  padding: 4px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+}
+.file-add-menu[hidden] { display: none; }
+.file-add-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: #e8e8e3;
+  font-size: 13px;
+  cursor: pointer;
+}
+.file-add-menu button:hover { background: rgba(174, 203, 58, 0.12); }
+.file-add-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #8b8b85;
+}
+#file-hint {
+  flex: none;
+  padding: 5px 18px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #9fb3d9;
+  background: rgba(130, 170, 255, 0.07);
+  border-bottom: 1px solid rgba(130, 170, 255, 0.14);
+}
+#file-hint[hidden] { display: none; }
+#file-hint b { color: #c9d9f7; }
+#file-hint code {
+  font-family: var(--mono, ui-monospace, monospace);
+  color: #c9d9f7;
+}
+
 /* A stale/unavailable preview tints the whole editor pane so it's visible in
    peripheral vision, not just in the status bar the eye may not be on. */
 #editor-pane.stale {

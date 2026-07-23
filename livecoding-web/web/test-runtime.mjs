@@ -179,6 +179,111 @@ assert.equal(appErrors.length, 1, "CAP rejection should report one swap error");
 assert.equal(appErrors[0].kind, "swap");
 assert.match(appErrors[0].message, /replace|str/i);
 
+// --- multi-file bundles -------------------------------------------------------
+
+const multiApp = `
+import app
+import fastcode
+
+class Multi(app.App):
+    def __init__(self, config=None):
+        super().__init__()
+        self.answer = fastcode.add(20, 22)
+
+    def update(self, delta_ms):
+        return False
+
+    def draw(self, ctx):
+        pass
+
+__app_export__ = Multi
+`;
+const fallback = "def add(a, b):\n    return a + b\n";
+const multiBundle = JSON.stringify({
+  __tlp_files__: 1,
+  files: {
+    "app.py": multiApp,
+    "fastcode.py": fallback,
+    "native/fastcode.c": "// irrelevant to the sim\n",
+  },
+});
+
+appErrors.length = 0;
+pyodide.globals.set("_test_multi_bundle", multiBundle);
+assert.equal(
+  pyodide.runPython("swap_app(_test_multi_bundle, generation=3)"),
+  true,
+  "multi-file bundle with a .py fallback should start",
+);
+assert.equal(
+  pyodide.runPython("_state['app'].answer"),
+  42,
+  "the app should have imported and used the fallback module",
+);
+
+// Editing the fallback must be picked up on the next swap (module purge).
+const fallback2 = "def add(a, b):\n    return a + b + 1\n";
+const multiBundle2 = JSON.stringify({
+  __tlp_files__: 1,
+  files: {
+    "app.py": multiApp,
+    "fastcode.py": fallback2,
+    "native/fastcode.c": "// irrelevant to the sim\n",
+  },
+});
+// carry=False: `answer` is scalar state, which a carrying swap would (by
+// design) migrate from the running instance and mask the re-import.
+pyodide.globals.set("_test_multi_bundle2", multiBundle2);
+assert.equal(
+  pyodide.runPython("swap_app(_test_multi_bundle2, carry=False, generation=4)"),
+  true,
+  "edited fallback should swap in",
+);
+assert.equal(
+  pyodide.runPython("_state['app'].answer"),
+  43,
+  "the edited fallback module must be re-imported, not served from sys.modules",
+);
+
+// A C module WITHOUT a fallback: the stub's ImportError must reject the swap
+// (old app keeps running) and attribute the error to app.py's import line.
+const noFallbackBundle = JSON.stringify({
+  __tlp_files__: 1,
+  files: { "app.py": multiApp, "native/fastcode.c": "// no fallback\n" },
+});
+appErrors.length = 0;
+pyodide.globals.set("_test_nofb_bundle", noFallbackBundle);
+assert.equal(
+  pyodide.runPython("swap_app(_test_nofb_bundle, generation=5)"),
+  false,
+  "a C module without a fallback cannot run in the preview",
+);
+assert.equal(appErrors.length, 1);
+assert.match(appErrors[0].message, /C module/, "stub explains the situation");
+assert.match(appErrors[0].message, /fastcode\.py/, "stub suggests the fallback");
+assert.equal(appErrors[0].file, "app.py", "error pinned to app.py's import");
+assert.equal(
+  pyodide.runPython("_state['app'].answer"),
+  43,
+  "the previous good app must keep running after the rejected swap",
+);
+
+// Runtime crash attribution: an error INSIDE the fallback module names it.
+const crashyFallback = "def add(a, b):\n    raise ValueError('boom from module')\n";
+const crashyBundle = JSON.stringify({
+  __tlp_files__: 1,
+  files: { "app.py": multiApp, "fastcode.py": crashyFallback },
+});
+appErrors.length = 0;
+pyodide.globals.set("_test_crashy_bundle", crashyBundle);
+assert.equal(
+  pyodide.runPython("swap_app(_test_crashy_bundle, generation=6)"),
+  false,
+  "constructor crash via the module rejects the swap",
+);
+assert.equal(appErrors[0].file, "fastcode.py", "error attributed to the module file");
+assert.equal(appErrors[0].line, 2, "at the raising line");
+
 await pyodide.runPythonAsync(`
 _state["input_task"].cancel()
 _state["task"].cancel()
@@ -186,4 +291,5 @@ await asyncio.sleep(0)
 `);
 
 console.log("PASS: latest badge cold boot and transactional CAP rejection");
+console.log("PASS: multi-file bundles (fallback import, purge, stub, attribution)");
 process.exit(0);

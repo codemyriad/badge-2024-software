@@ -73,6 +73,95 @@ import os
 os.makedirs("/flash", exist_ok=True)
 os.makedirs("/live", exist_ok=True)
 
+# Multi-file projects: extra modules are written to /live and imported from
+# there. Appended (not prepended) so a user module can never shadow the badge
+# firmware or the fakes.
+if "/live" not in sys.path:
+    sys.path.append("/live")
+
+# --- multi-file bundles -------------------------------------------------------
+# The editor sends a whole project as ONE string (see web/src/files.js): either
+# plain app.py source, or a JSON envelope {"__tlp_files__": 1, "files": {...}}.
+
+_BUNDLE_MAGIC = '{"__tlp_files__"'
+_MAIN_FILE = "app.py"
+
+
+def _parse_bundle(src):
+    """Bundle string -> {filename: text}, mirroring files.js parseBundle."""
+    if not src.startswith(_BUNDLE_MAGIC):
+        return {_MAIN_FILE: src}
+    try:
+        parsed = json.loads(src)
+        files = parsed.get("files")
+        if not isinstance(files, dict):
+            return {_MAIN_FILE: src}
+        out = {n: t for n, t in files.items() if isinstance(t, str)}
+        out.setdefault(_MAIN_FILE, "")
+        return out
+    except ValueError:
+        return {_MAIN_FILE: src}
+
+
+def _c_module_stub(name):
+    return (
+        "raise ImportError(\n"
+        "    %r\n"
+        ")\n"
+        % (
+            name
+            + " is a C module (native/"
+            + name
+            + ".c). The browser preview can't run"
+            " ESP32-S3 native code; add a "
+            + name
+            + ".py fallback with the same"
+            " functions to preview it here, or flash the app to a real badge."
+        )
+    )
+
+
+def _sync_live_files(files):
+    """Write a project's importable modules under /live and drop the rest.
+
+    C modules (native/<m>.c) aren't runnable here: unless the project carries
+    a <m>.py fallback, an explanatory ImportError stub takes their place.
+    Previously-written modules that vanished from the project are deleted so
+    imports can't silently resolve against a stale file.
+    """
+    keep = {_MAIN_FILE}  # app.py is written separately, on commit
+    for name, text in files.items():
+        if name == _MAIN_FILE or not name.endswith(".py") or "/" in name:
+            continue
+        keep.add(name)
+        with open("/live/" + name, "w") as f:
+            f.write(text)
+    for name, _ in files.items():
+        if name.startswith("native/") and name.endswith(".c"):
+            mod = name[len("native/") : -len(".c")]
+            stub = mod + ".py"
+            if stub not in keep:
+                keep.add(stub)
+                with open("/live/" + stub, "w") as f:
+                    f.write(_c_module_stub(mod))
+    for existing in os.listdir("/live"):
+        if existing.endswith(".py") and existing not in keep:
+            try:
+                os.remove("/live/" + existing)
+            except OSError:
+                pass
+
+
+def _purge_live_modules():
+    """Forget every module imported from /live so the next import re-reads the
+    freshly written files. Module-level state resets on each edit, exactly like
+    app.py's own globals."""
+    for name in list(sys.modules):
+        mod = sys.modules[name]
+        file = getattr(mod, "__file__", None)
+        if isinstance(file, str) and file.startswith("/live/") and file != LIVE_FILE:
+            del sys.modules[name]
+
 
 def _instance_generation(instance):
     """Return an instance's live generation without invoking user hooks."""
@@ -91,9 +180,23 @@ def _set_instance_generation(instance, generation):
     namespace[_LIVE_GENERATION_ATTR] = generation
 
 
+def _live_project_file(filename):
+    """Map a traceback filename to the project file the editor shows, or None.
+    Stub modules (generated for C modules without a fallback) are not project
+    files, so their frames don't steal attribution from the import line."""
+    if filename == LIVE_FILE:
+        return "app.py"
+    if isinstance(filename, str) and filename.startswith("/live/"):
+        name = filename[len("/live/") :]
+        if name in _state.get("files", ()):
+            return name
+    return None
+
+
 def _traceback_details(exc):
-    """Find the deepest live line and the explicitly owning app generation."""
+    """Find the deepest live line/file and the explicitly owning generation."""
     line = None
+    file = None
     owner_generation = _MISSING
     file_generation = _MISSING
     tb = exc.__traceback__
@@ -111,13 +214,16 @@ def _traceback_details(exc):
                     owner_generation = candidate
                     break
 
-        if frame.f_code.co_filename == LIVE_FILE:
+        project_file = _live_project_file(frame.f_code.co_filename)
+        if project_file is not None:
             # Tracebacks run outermost to innermost, so the last matching frame
             # is the most useful line in the user's source.
             line = tb.tb_lineno
-            candidate = frame.f_globals.get(_LIVE_GENERATION_ATTR, _MISSING)
-            if candidate is not _MISSING:
-                file_generation = candidate
+            file = project_file
+            if frame.f_code.co_filename == LIVE_FILE:
+                candidate = frame.f_globals.get(_LIVE_GENERATION_ATTR, _MISSING)
+                if candidate is not _MISSING:
+                    file_generation = candidate
         tb = tb.tb_next
 
     generation = (
@@ -127,7 +233,7 @@ def _traceback_details(exc):
     )
     if generation is _MISSING:
         generation = None
-    return line, generation
+    return line, file, generation
 
 
 def _is_owned_app_crash(exc):
@@ -146,10 +252,14 @@ def _is_owned_app_crash(exc):
 
 def _report(kind, exc):
     """Send an exception to the editor with the line number of the deepest
-    frame that lives in the live-edited file and that app's generation."""
-    line, generation = _traceback_details(exc)
-    if line is None and isinstance(exc, SyntaxError) and exc.filename == LIVE_FILE:
-        line = exc.lineno
+    frame that lives in one of the project's files, which file that was,
+    and that app's generation."""
+    line, file, generation = _traceback_details(exc)
+    if line is None and isinstance(exc, SyntaxError):
+        syntax_file = _live_project_file(exc.filename)
+        if syntax_file is not None:
+            line = exc.lineno
+            file = syntax_file
     message = "".join(traceback.format_exception_only(exc)).strip()
     chost.appError(
         json.dumps(
@@ -157,6 +267,7 @@ def _report(kind, exc):
                 "kind": kind,
                 "message": message,
                 "line": line,
+                "file": file,
                 "generation": generation,
             }
         )
@@ -252,7 +363,8 @@ async def _input_pump():
 
 _state = {
     "app": None,
-    "src": None,
+    "src": None,  # the accepted project bundle (see _parse_bundle)
+    "files": set(),  # project file names of the bundle being run/probed
     "task": None,
     "input_task": None,
 }
@@ -448,7 +560,9 @@ def _clear_leds():
 
 def swap_app(src, carry=True, generation=None):
     """Called (synchronously, via a PyProxy) by the worker on every edit.
-    Returns True if the new code took over, False if the old app kept running."""
+    `src` is a project bundle (plain app.py source, or the multi-file JSON
+    envelope). Returns True if the new code took over, False if the old app
+    kept running."""
     old = _state["app"]
     new = None
     previous_handlers = _handler_owners()
@@ -456,8 +570,17 @@ def swap_app(src, carry=True, generation=None):
     queue_before = _queue_snapshot()
     constructor_events = []
     probe_events = []
+    files = _parse_bundle(src)
+    previous_files = _state["files"]
+    _state["files"] = set(files)
+    app_src = files[_MAIN_FILE]
     try:
-        new, constructor_events = _instantiate_candidate(src, queue_before, generation)
+        # The candidate's modules must be on disk before its app.py runs its
+        # imports. If the candidate is rejected the accepted project's files
+        # are restored below, so a lazy import later can't read rejected code.
+        _sync_live_files(files)
+        _purge_live_modules()
+        new, constructor_events = _instantiate_candidate(app_src, queue_before, generation)
         if old is not None and carry:
             _carry_state(old, new)
         try:
@@ -470,7 +593,7 @@ def swap_app(src, carry=True, generation=None):
             # rejecting a possibly-valid edit.
             _discard_new_handlers(previous_handlers)
             _discard_new_tasks(previous_tasks)
-            new, constructor_events = _instantiate_candidate(src, queue_before, generation)
+            new, constructor_events = _instantiate_candidate(app_src, queue_before, generation)
             probe_events = _probe(new)
         # Upstream's scheduler appends an app before parsing its compact CAP
         # manifest. Validate that same parser while the swap is still a
@@ -482,11 +605,18 @@ def swap_app(src, carry=True, generation=None):
         # a rejected candidate must not replace this diagnostic copy.
         _set_instance_generation(new, generation)
         with open(LIVE_FILE, "w") as f:
-            f.write(src)
+            f.write(app_src)
     except Exception as e:
         _report("swap", e)
         _discard_new_handlers(previous_handlers)
         _discard_new_tasks(previous_tasks)
+        if _state["src"] is not None:
+            accepted = _parse_bundle(_state["src"])
+            _state["files"] = set(accepted)
+            _sync_live_files(accepted)
+            _purge_live_modules()
+        else:
+            _state["files"] = previous_files
         return False
 
     if old is not None:

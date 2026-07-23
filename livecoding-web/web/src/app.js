@@ -12,7 +12,18 @@ import {
   clearRuntimeError,
   replaceDoc,
   setEditable,
+  languageForFile,
 } from "./editor.js";
+import {
+  MAIN_FILE,
+  parseBundle,
+  makeBundle,
+  listFiles,
+  cModules,
+  moduleNameError,
+  cModuleTemplate,
+  pyFallbackTemplate,
+} from "./files.js";
 import { initLibrary } from "./library.js";
 import { initFlash } from "./flash.js";
 import { initBadge } from "./badge.js";
@@ -86,6 +97,9 @@ let desiredPending = false;
 let previewUnavailable = false;
 let diagnosticSrc = null;
 let diagnosticKind = null;
+let diagnosticFile = null;
+let diagnosticLine = null;
+let diagnosticMessage = null;
 let retryDesiredOnRecovery = false;
 let recoveryRejectedSrc = null;
 let recoveryFallbackId = null;
@@ -96,6 +110,28 @@ const stableSources = []; // at most two sources that ran without an early crash
 
 const BOOT_TIMEOUT_MS = 90000;
 const STABILITY_MS = 3000;
+
+// ---------------------------------------------------------------------------
+// The open project: a map of file name -> text, one file visible at a time.
+// Everything downstream of the editor (drafts, run-state, the worker swap,
+// previews) sees the whole project as ONE bundle string (files.js), so a
+// Python-only project behaves byte-for-byte like the old single-file editor.
+// ---------------------------------------------------------------------------
+const project = {
+  files: { [MAIN_FILE]: "" },
+  active: MAIN_FILE,
+  editable: true,
+};
+
+function getBundle() {
+  return makeBundle(project.files);
+}
+
+// Load a bundle into the project, keeping the active tab when it survives.
+function setProjectFromBundle(bundle) {
+  project.files = parseBundle(bundle);
+  if (!(project.active in project.files)) project.active = MAIN_FILE;
+}
 
 // ---------------------------------------------------------------------------
 // Badge chrome
@@ -229,13 +265,28 @@ function clearDiagnostic() {
   if (editor) clearRuntimeError(editor);
   diagnosticSrc = null;
   diagnosticKind = null;
+  diagnosticFile = null;
+  diagnosticLine = null;
+  diagnosticMessage = null;
+  renderTabs();
 }
 
-function showDiagnosticFor(src, kind, line, message) {
+// A diagnostic names the project file it belongs to. It is pinned in the
+// editor only while that file's tab is active; other tabs show an error dot
+// and re-pin it when opened.
+function showDiagnosticFor(src, kind, line, message, file = MAIN_FILE) {
   if (!editor || previewUnavailable || src == null || src !== editorSrc) return false;
-  showRuntimeError(editor, line ?? 1, message);
   diagnosticSrc = src;
   diagnosticKind = kind;
+  diagnosticFile = file in project.files ? file : MAIN_FILE;
+  diagnosticLine = line ?? 1;
+  diagnosticMessage = message;
+  if (diagnosticFile === project.active) {
+    showRuntimeError(editor, diagnosticLine, message);
+  } else {
+    clearRuntimeError(editor);
+  }
+  renderTabs();
   return true;
 }
 
@@ -605,7 +656,7 @@ function onWorkerMessage(msg) {
     case "captured": {
       if (!msg.bitmap) break;
       const tag = msg.id;
-      const currentHash = previews.hashSrc(editor.state.doc.toString());
+      const currentHash = previews.hashSrc(getBundle());
       const isCurrent =
         tag?.key &&
         library &&
@@ -638,7 +689,7 @@ function onWorkerMessage(msg) {
           failedSrc === desiredSrc &&
           failedSrc === editorSrc
         ) {
-          showDiagnosticFor(failedSrc, "swap", msg.line, msg.message);
+          showDiagnosticFor(failedSrc, "swap", msg.line, msg.message, msg.file);
           desiredPending = false;
           renderRunState();
         }
@@ -649,7 +700,7 @@ function onWorkerMessage(msg) {
         // A failed fresh-instance probe leaves the old instance, and therefore
         // the same source text, running. Surface the error without claiming the
         // preview contains an older edit.
-        showDiagnosticFor(runningSrc, "reset", msg.line, msg.message);
+        showDiagnosticFor(runningSrc, "reset", msg.line, msg.message, msg.file);
         renderRunState();
         break;
       }
@@ -674,7 +725,7 @@ function onWorkerMessage(msg) {
         const failedSrc = runningSrc;
         runtimeFailedSrc = ownsRunningSource ? failedSrc : null;
         if (ownsRunningSource) {
-          showDiagnosticFor(failedSrc, "crash", msg.line, msg.message);
+          showDiagnosticFor(failedSrc, "crash", msg.line, msg.message, msg.file);
         }
         recoverWorker(`✗ ${msg.message} — rebooting with stable code`, {
           failedSrc: ownsRunningSource ? failedSrc : null,
@@ -831,6 +882,210 @@ function renderRunState() {
   }
 
   if (current || pending) dot.setAttribute("aria-label", dot.title);
+}
+
+// ---------------------------------------------------------------------------
+// File tabs — the project's files across the top of the editor
+// ---------------------------------------------------------------------------
+// app.py is always first and undeletable. A C module tab shows its build
+// product ("native/fastcode.c → fastcode.mpy"); the hint bar under the tabs
+// explains what the active file is for. Tabs only appear once a project has
+// more than one file, so the single-file experience is untouched.
+
+function fileLabel(name) {
+  return name.startsWith("native/") ? name.slice("native/".length) : name;
+}
+
+function renderTabs() {
+  const bar = $("#file-tabs");
+  if (!bar) return;
+  const names = listFiles(project.files);
+  // The bar is also the "Add file" entry point, so it shows even for a
+  // single-file project — except for read-only buffers (compiled apps),
+  // which can't grow files.
+  bar.hidden = project.editable === false && names.length === 1;
+  bar.textContent = "";
+  if (bar.hidden) {
+    updateFileHint();
+    return;
+  }
+  for (const name of names) {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = "file-tab";
+    tab.dataset.file = name;
+    tab.classList.toggle("active", name === project.active);
+    const isC = languageForFile(name) === "c";
+    const cMod = /^native\/([^/]+)\.c$/.exec(name);
+    tab.title = cMod
+      ? `${name} — compiles to ${cMod[1]}.mpy; the badge imports it as “import ${cMod[1]}”`
+      : name === MAIN_FILE
+        ? "the app entry point"
+        : name;
+    if (diagnosticFile === name && diagnosticSrc === editorSrc) {
+      tab.classList.add("has-error");
+    }
+    const label = document.createElement("span");
+    label.textContent = fileLabel(name);
+    if (isC) label.className = "file-tab-c";
+    tab.appendChild(label);
+    tab.addEventListener("click", () => switchFile(name));
+    if (name !== MAIN_FILE && project.editable !== false) {
+      const close = document.createElement("span");
+      close.className = "file-tab-close";
+      close.textContent = "✕";
+      close.title = `remove ${name} from the project`;
+      close.setAttribute("role", "button");
+      close.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        removeFile(name);
+      });
+      tab.appendChild(close);
+    }
+    bar.appendChild(tab);
+  }
+  if (project.editable !== false) bar.appendChild(makeAddButton());
+  updateFileHint();
+}
+
+function makeAddButton() {
+  const wrap = document.createElement("div");
+  wrap.className = "file-add";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "file-tab file-add-btn";
+  btn.title = "add a file to this project";
+  btn.setAttribute("aria-label", "add a file");
+  btn.textContent = "＋";
+  const menu = document.createElement("div");
+  menu.className = "file-add-menu";
+  menu.hidden = true;
+  const addItem = (label, hint, onPick) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.innerHTML = `${label}<span class="file-add-hint">${hint}</span>`;
+    item.addEventListener("click", () => {
+      menu.hidden = true;
+      onPick();
+    });
+    menu.appendChild(item);
+  };
+  addItem("C module", "native code, compiled for the badge's ESP32-S3", () =>
+    promptNewModule("c")
+  );
+  addItem("Python module", "import it from app.py", () => promptNewModule("py"));
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    menu.hidden = !menu.hidden;
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!menu.hidden && !wrap.contains(ev.target)) menu.hidden = true;
+  });
+  wrap.append(btn, menu);
+  return wrap;
+}
+
+function promptNewModule(kind) {
+  const what = kind === "c" ? "C module" : "Python module";
+  const name = prompt(
+    `Name for the new ${what}?\n\nLowercase letters, digits and _ — it becomes ` +
+      `“import <name>” in your Python code.`,
+    kind === "c" ? "fastcode" : "helpers"
+  );
+  if (name == null) return;
+  const trimmed = name.trim();
+  const err = moduleNameError(trimmed);
+  if (err) {
+    alert(err);
+    return;
+  }
+  if (kind === "c") {
+    const cPath = `native/${trimmed}.c`;
+    const pyPath = `${trimmed}.py`;
+    if (project.files[cPath]) return alert(`${cPath} already exists`);
+    project.files[cPath] = cModuleTemplate(trimmed);
+    // The simulator fallback is what makes the module runnable in the preview
+    // right away; it is not installed on the badge (see files.js).
+    if (!project.files[pyPath]) project.files[pyPath] = pyFallbackTemplate(trimmed);
+    projectStructureChanged(cPath);
+  } else {
+    const pyPath = `${trimmed}.py`;
+    if (project.files[pyPath]) return alert(`${pyPath} already exists`);
+    project.files[pyPath] =
+      `# ${pyPath} — import it from app.py:  import ${trimmed}\n\n`;
+    projectStructureChanged(pyPath);
+  }
+}
+
+function removeFile(name) {
+  if (name === MAIN_FILE || !(name in project.files)) return;
+  const cMod = /^native\/([^/]+)\.c$/.exec(name);
+  const also =
+    cMod && project.files[`${cMod[1]}.py`] !== undefined
+      ? `\n(Its simulator fallback ${cMod[1]}.py stays; remove it separately if unused.)`
+      : "";
+  if (!confirm(`Remove ${name} from this project?${also}`)) return;
+  delete project.files[name];
+  projectStructureChanged(project.active === name ? MAIN_FILE : project.active);
+}
+
+// A file was added or removed: reflect it everywhere an edit would be.
+function projectStructureChanged(showFile) {
+  project.active = showFile in project.files ? showFile : MAIN_FILE;
+  renderTabs();
+  const bundle = getBundle();
+  library?.onCodeChanged(bundle);
+  replaceDoc(editor, project.files[project.active], {
+    lang: languageForFile(project.active),
+    notify: false,
+  });
+  restoreDiagnosticForActiveFile();
+  noteEditorSource(bundle);
+  requestSwap(bundle, { trackDesired: false });
+}
+
+function switchFile(name) {
+  if (!(name in project.files) || name === project.active) return;
+  project.active = name;
+  renderTabs();
+  replaceDoc(editor, project.files[name], {
+    lang: languageForFile(name),
+    notify: false,
+  });
+  restoreDiagnosticForActiveFile();
+}
+
+function restoreDiagnosticForActiveFile() {
+  if (!editor) return;
+  if (
+    diagnosticFile === project.active &&
+    diagnosticSrc === editorSrc &&
+    diagnosticMessage != null
+  ) {
+    showRuntimeError(editor, diagnosticLine ?? 1, diagnosticMessage);
+  } else {
+    clearRuntimeError(editor);
+  }
+}
+
+// The explanatory line under the tabs whenever a C module is open (or the
+// project has C modules at all): where the file runs and what it becomes.
+function updateFileHint() {
+  const hint = $("#file-hint");
+  if (!hint) return;
+  const cMod = /^native\/([^/]+)\.c$/.exec(project.active);
+  if (cMod) {
+    const name = cMod[1];
+    const hasFallback = `${name}.py` in project.files;
+    hint.innerHTML =
+      `C module: compiles to <b>${name}.mpy</b> → <code>import ${name}</code> on the badge. ` +
+      (hasFallback
+        ? `The preview runs <b>${name}.py</b> instead (browsers can't run ESP32-S3 code).`
+        : `No <b>${name}.py</b> fallback — the preview can't run this module.`);
+    hint.hidden = false;
+    return;
+  }
+  hint.hidden = true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1000,21 +1255,31 @@ async function main() {
   editor = createEditor({
     parent: editorHost,
     doc: "",
-    onChange: (src, options = {}) => {
+    // The editor edits ONE project file; everything downstream tracks the
+    // whole project as a bundle string.
+    onChange: (text, options = {}) => {
+      project.files[project.active] = text;
+      const bundle = getBundle();
       // A run:false document is an explanatory compiled-app placeholder, not
       // editable source. Keep any same-name source draft storage-neutral.
-      if (options.run !== false) library?.onCodeChanged(src);
+      if (options.run !== false) library?.onCodeChanged(bundle);
       device.setSourceAvailable(options.run !== false);
-      noteEditorSource(src, options);
+      noteEditorSource(bundle, options);
+      if (project.active !== MAIN_FILE && /^native\//.test(project.active)) {
+        updateFileHint(); // fallback presence can change wording
+      }
     },
-    onRun: (src) => {
-      if (!src.trim()) {
-        noteEditorSource(src);
+    onRun: (text) => {
+      project.files[project.active] = text;
+      const bundle = getBundle();
+      if (!bundle.trim()) {
+        noteEditorSource(bundle);
         return;
       }
-      requestSwap(src);
+      requestSwap(bundle);
     },
   });
+  renderTabs();
 
   spawnWorker();
   startWatchdog();
@@ -1039,10 +1304,21 @@ async function main() {
   // hash.
   library = await initLibrary({
     // Compiled (.mpy) on-badge apps open view-only; library toggles this per ref.
-    setEditable: (editable) => setEditable(editor, editable),
+    setEditable: (editable) => {
+      project.editable = editable;
+      setEditable(editor, editable);
+      renderTabs();
+    },
     badge,
-    setCode: (src, options) => replaceDoc(editor, src, options),
-    getCode: () => editor.state.doc.toString(),
+    setCode: (bundle, options) => {
+      setProjectFromBundle(bundle);
+      renderTabs();
+      replaceDoc(editor, project.files[project.active], {
+        ...options,
+        lang: languageForFile(project.active),
+      });
+    },
+    getCode: () => getBundle(),
     onTitle: (name) => {
       document.title = `${name} · Tildagon live badge editor`;
     },
@@ -1062,7 +1338,7 @@ async function main() {
   editorPane.inert = drawerIsOpen();
 
   flash = initFlash({
-    getCode: () => editor.state.doc.toString(),
+    getCode: () => getBundle(),
     getName: () => library.currentName(),
   });
 
@@ -1075,7 +1351,7 @@ async function main() {
     if (!key) return;
     send({
       type: "capture",
-      id: { key, hash: previews.hashSrc(editor.state.doc.toString()) },
+      id: { key, hash: previews.hashSrc(getBundle()) },
     });
   }, 10000);
 
@@ -1089,12 +1365,23 @@ async function main() {
     float,
     device,
     previews,
-    setCode: (src, options) => replaceDoc(editor, src, options),
-    getCode: () => editor.state.doc.toString(),
+    setCode: (bundle, options) => {
+      setProjectFromBundle(bundle);
+      renderTabs();
+      replaceDoc(editor, project.files[project.active], {
+        ...options,
+        lang: languageForFile(project.active),
+      });
+    },
+    getCode: () => getBundle(),
     isReady: () => workerReady,
     lastGood: () => lastGoodSrc,
     running: () => runningSrc,
     setDrawer,
+    // Multi-file project hooks (QA + tinkering).
+    project,
+    switchFile,
+    getFiles: () => ({ ...project.files }),
   };
 }
 

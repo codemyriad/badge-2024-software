@@ -96,9 +96,11 @@ for port in range(1, 7):
 print("!J" + json.dumps({"done": True}))
 `;
 
-// Tokens __PORT__ __NAME__ __VID__ __PID__ __FNAME__ __B64__ are substituted
-// by buildFlashScript(). Plain tokens, not str.format: the script itself
-// contains every brace under the sun.
+// Tokens __PORT__ __NAME__ __VID__ __PID__ __FILES__ are substituted by
+// buildFlashScript(). Plain tokens, not str.format: the script itself
+// contains every brace under the sun. __FILES__ is a JSON [[fname, b64]...] —
+// multi-file apps (extra Python modules, compiled .mpy natives) all land on
+// the littlefs next to the entry point.
 const FLASH_TEMPLATE = `
 import binascii, json, os, time, vfs
 from machine import I2C
@@ -109,8 +111,7 @@ PORT = __PORT__
 VID = __VID__
 PID = __PID__
 NAME = __NAME__
-FNAME = __FNAME__
-PAYLOAD = binascii.a2b_base64("__B64__")
+FILES = [(f, binascii.a2b_base64(b)) for f, b in json.loads(__FILES__)]
 MP = "/protogon_web_flash"
 
 def J(**kw):
@@ -147,12 +148,13 @@ try:
         fail("detect", "1-byte-addressed EEPROM; not a Protogon, refusing")
     J(stage="detect", ok=True, addr=addr)
 
-    if FNAME.endswith(".py"):
-        try:
-            compile(PAYLOAD.decode(), "app.py", "exec")
-        except SyntaxError as e:
-            fail("compile", "does not compile on the badge: %r" % e)
-        J(stage="compile", ok=True)
+    for fname, payload in FILES:
+        if fname.endswith(".py"):
+            try:
+                compile(payload.decode(), fname, "exec")
+            except SyntaxError as e:
+                fail("compile", "%s does not compile on the badge: %r" % (fname, e))
+    J(stage="compile", ok=True)
 
     hdr = HexpansionHeader(
         manifest_version="2024",
@@ -185,18 +187,24 @@ try:
     st = os.statvfs(MP)
     free = st[1] * st[4]
     J(stage="format", ok=True, free=free)
-    if len(PAYLOAD) + 512 > free:
+    total = sum(len(p) for _, p in FILES)
+    if total + 512 + 128 * len(FILES) > free:
         unmount(MP)
-        fail("space", "%d bytes do not fit in %d free" % (len(PAYLOAD), free))
+        fail("space", "%d bytes do not fit in %d free" % (total, free))
 
-    with open(MP + "/" + FNAME, "wb") as f:
-        f.write(PAYLOAD)
-    with open(MP + "/" + FNAME, "rb") as f:
-        good = f.read() == PAYLOAD
+    written = 0
+    for fname, payload in FILES:
+        with open(MP + "/" + fname, "wb") as f:
+            f.write(payload)
+        with open(MP + "/" + fname, "rb") as f:
+            good = f.read() == payload
+        if not good:
+            unmount(MP)
+            fail("readback", "%s did not read back byte-for-byte - EEPROM unreliable" % fname)
+        written += len(payload)
+        J(stage="file", ok=True, fname=fname, bytes=len(payload))
     unmount(MP)
-    if not good:
-        fail("readback", "file did not read back byte-for-byte - EEPROM unreliable")
-    J(stage="write", ok=True, bytes=len(PAYLOAD))
+    J(stage="write", ok=True, bytes=written, files=len(FILES))
     J(stage="done", ok=True)
 except Fail:
     pass
@@ -282,32 +290,62 @@ except OSError:
 `;
 }
 
-// Write /apps/<name>/app.py: compile-check, space-check against live free
-// space, write, then read back and byte-compare before reporting ok — the same
-// "never trust a write you didn't verify" discipline as the EEPROM flasher.
-export function buildWriteAppScript({ name, source }) {
+// File names allowed inside an app dir on the badge. Flat (no subdirs), and
+// only the shapes the project model produces: app.py/app.mpy, <mod>.py,
+// <mod>.mpy. Everything is embedded base64 so binary .mpy payloads survive
+// the trip byte-for-byte.
+const APP_FILE_RE = /^[A-Za-z0-9_]+\.(py|mpy)$/;
+export const isValidAppFileName = (name) =>
+  typeof name === "string" && name.length <= 64 && APP_FILE_RE.test(name);
+
+export function bytesToB64(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+// Write a whole app to /apps/<name>/: compile-check each .py, space-check the
+// total against live free space, write every file, then read each back and
+// byte-compare before reporting ok — the same "never trust a write you didn't
+// verify" discipline as the EEPROM flasher. Stale .py/.mpy files from a
+// previous version of the app are deleted (a leftover module would keep
+// resolving imports against old code), other files (metadata.json, assets)
+// are preserved.
+// files: [{path, b64}] — path validated by isValidAppFileName.
+export function buildWriteAppScript({ name, files }) {
+  const manifest = files.map((f) => [f.path, f.b64]);
   return `
-import os, json
+import os, json, ubinascii
 NAME = ${pyStr(name)}
-SRC = ${pyStr(source)}
+FILES = json.loads(${pyStr(JSON.stringify(manifest))})
 D = "/apps/" + NAME
 def J(**kw):
     print("!J" + json.dumps(kw))
 def run():
-    b = SRC.encode()
-    try:
-        compile(SRC, "app.py", "exec")
-    except SyntaxError as e:
-        return J(stage="compile", ok=False, error="does not compile on the badge: %r" % e)
+    payloads = []
+    total = 0
+    for path, b64 in FILES:
+        data = ubinascii.a2b_base64(b64)
+        total += len(data)
+        if path.endswith(".py"):
+            try:
+                compile(data.decode(), path, "exec")
+            except SyntaxError as e:
+                return J(stage="compile", ok=False,
+                         error="%s does not compile on the badge: %r" % (path, e))
+        payloads.append((path, data))
+    J(stage="compile", ok=True)
     try:
         st = os.statvfs("/")
         free = st[1] * st[4]
     except OSError:
         free = 0
     J(stage="space", ok=True, free=free)
-    if free and len(b) + 512 > free:
+    if free and total + 512 > free:
         return J(stage="space", ok=False,
-                 error="%d bytes do not fit in %d free" % (len(b), free))
+                 error="%d bytes do not fit in %d free" % (total, free))
     try:
         os.mkdir("/apps")
     except OSError:
@@ -316,25 +354,39 @@ def run():
         os.mkdir(D)
     except OSError:
         pass
+    keep = {path for path, _ in payloads}
     try:
-        with open(D + "/app.py", "w") as f:
-            f.write(SRC)
-        rb = open(D + "/app.py", "rb").read()
-    except OSError as e:
-        return J(stage="write", ok=False, error="write failed: %r" % e)
-    if rb != b:
-        return J(stage="write", ok=False, error="read back wrong - flash unreliable")
-    J(stage="write", ok=True, bytes=len(b))
+        for existing in os.listdir(D):
+            if existing not in keep and (
+                existing.endswith(".py") or existing.endswith(".mpy")
+            ):
+                try:
+                    os.remove(D + "/" + existing)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    written = 0
+    for path, data in payloads:
+        try:
+            with open(D + "/" + path, "wb") as f:
+                f.write(data)
+            rb = open(D + "/" + path, "rb").read()
+        except OSError as e:
+            return J(stage="write", ok=False, error="%s: write failed: %r" % (path, e))
+        if rb != data:
+            return J(stage="write", ok=False,
+                     error="%s read back wrong - flash unreliable" % path)
+        written += len(data)
+        J(stage="file", ok=True, path=path, bytes=len(data))
+    J(stage="write", ok=True, bytes=written, files=len(payloads))
 run()
 `;
 }
 
-export function buildFlashScript({ port, name, vid, pid, fname, payload }) {
-  let b64 = "";
-  for (let i = 0; i < payload.length; i += 0x8000) {
-    b64 += String.fromCharCode(...payload.subarray(i, i + 0x8000));
-  }
-  b64 = btoa(b64);
+// files: [{fname, payload: Uint8Array}] — every file the hexpansion gets.
+export function buildFlashScript({ port, name, vid, pid, files }) {
+  const manifest = files.map((f) => [f.fname, bytesToB64(f.payload)]);
   // Function replacements: a literal "$" in the value (a name like "a$b", or
   // base64) would otherwise be read as a replace() special pattern ($&, $$, …)
   // and corrupt the generated Python.
@@ -342,8 +394,7 @@ export function buildFlashScript({ port, name, vid, pid, fname, payload }) {
     .replace("__VID__", () => `0x${vid.toString(16)}`)
     .replace("__PID__", () => `0x${pid.toString(16)}`)
     .replace("__NAME__", () => pyStr(name))
-    .replace("__FNAME__", () => pyStr(fname))
-    .replace("__B64__", () => b64);
+    .replace("__FILES__", () => pyStr(JSON.stringify(manifest)));
 }
 
 // Parse "!J{...}" lines out of a stdout stream that also carries firmware
