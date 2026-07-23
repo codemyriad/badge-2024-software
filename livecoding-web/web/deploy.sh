@@ -10,29 +10,33 @@ fail() {
 
 usage() {
   cat <<'EOF'
-usage: ./deploy.sh [--dry-run]
+usage: ./deploy.sh [--dry-run] [--target NAME]
 
-Build and test the editor, synchronize it to protogon:protogon/editor,
-purge BunnyCDN, and verify every public object. --dry-run stops before any
-remote mutation, after showing the rclone plan.
+Build and test the editor, synchronize it to protogon:protogon/NAME
+(default: editor), purge BunnyCDN, and verify every public object.
+--dry-run stops before any remote mutation, after showing the rclone plan.
 EOF
 }
 
 DRY_RUN=false
-case "${1:-}" in
-  "") ;;
-  --dry-run) DRY_RUN=true ;;
-  -h|--help) usage; exit 0 ;;
-  *) usage >&2; fail "unknown argument: $1" ;;
-esac
-[[ $# -le 1 ]] || fail "too many arguments"
+TARGET=editor
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) DRY_RUN=true; shift ;;
+    --target) [[ $# -ge 2 ]] || fail "--target requires a value"; TARGET="$2"; shift 2 ;;
+    --target=*) TARGET="${1#--target=}"; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; fail "unknown argument: $1" ;;
+  esac
+done
+[[ "$TARGET" =~ ^[A-Za-z0-9_-]+$ ]] || fail "invalid --target: $TARGET"
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(git -C "$HERE" rev-parse --show-toplevel)"
 DIST="$HERE/dist"
 RCLONE_REMOTE="${RCLONE_REMOTE:-protogon}"
-DEST="${RCLONE_REMOTE}:protogon/editor"
-PUBLIC_URL="https://protogon.codemyriad.io/editor"
+DEST="${RCLONE_REMOTE}:protogon/$TARGET"
+PUBLIC_URL="https://protogon.codemyriad.io/$TARGET"
 PULL_ZONE_ID=6123168
 
 for command in git npm node python3 rclone curl sha256sum; do
@@ -130,8 +134,15 @@ with open(destination, "w") as f:
 PY
 
 assert_safe_browser_cache() {
-  local url="$1" cache_control
-  cache_control="$(curl -fsSI --retry 3 --retry-all-errors "$url" |
+  local url="$1" headers status cache_control
+  headers="$(curl -sS --retry 3 --retry-all-errors -D - -o /dev/null "$url" 2>/dev/null || true)"
+  status="$(printf '%s\n' "$headers" | awk 'NR==1{print $2; exit}')"
+  if [[ -z "$status" || "$status" == 404 ]]; then
+    # Nothing deployed at this target yet (e.g. a brand-new --target); there is
+    # no stale cached response to worry about.
+    return 0
+  fi
+  cache_control="$(printf '%s\n' "$headers" |
     awk 'BEGIN { IGNORECASE=1 } /^cache-control:/ { sub(/^[^:]*:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit }')"
   case "$cache_control" in
     *max-age=0*|*no-cache*|*no-store*) ;;
@@ -140,8 +151,9 @@ assert_safe_browser_cache() {
 }
 
 if ! $DRY_RUN; then
-  # build-info.json does not exist before the first guarded deployment, but the
-  # two existing HTML entry points must already be safe for returning browsers.
+  # build-info.json does not exist before the first guarded deployment to a
+  # target, but if the two entry points already exist there they must already
+  # be safe for returning browsers.
   assert_safe_browser_cache "$PUBLIC_URL/"
   assert_safe_browser_cache "$PUBLIC_URL/index.html"
 fi
