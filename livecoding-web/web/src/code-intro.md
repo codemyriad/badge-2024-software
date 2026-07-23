@@ -1,7 +1,7 @@
-# Make art with code — fifteen tiny programs
+# Make art with code — sixteen tiny programs
 
 A small program can be a piece of art, and changing one is the fastest way
-to learn that. This file is fifteen complete programs, each about a hundred
+to learn that. This file is sixteen complete programs, each about a hundred
 lines of Python, each drawing something alive: a dot field driven by one
 formula, interference rings, a strange attractor, digital rain, glowing
 metaballs. Nothing here needs a framework, a build step, or an account —
