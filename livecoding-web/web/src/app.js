@@ -803,6 +803,7 @@ function renderRunState() {
   isStale = !current;
   dot.classList.toggle("pending", pending);
   dot.classList.toggle("stale", persistent);
+  $("#editor-pane")?.classList.toggle("stale", persistent);
 
   if (current) {
     dot.title = "Preview is running this program";

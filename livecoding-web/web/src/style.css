@@ -674,13 +674,25 @@ main {
   align-items: center;
   min-height: 32px;
   padding: 6px 18px;
-  border-bottom: 1px solid rgba(216, 178, 74, 0.22);
+  border-top: 1px solid rgba(216, 178, 74, 0.22);
   color: #d7c183;
   background: rgba(216, 178, 74, 0.08);
   font-size: 12.5px;
   line-height: 1.35;
 }
 #run-status[hidden] { display: none; }
+
+/* A stale/unavailable preview tints the whole editor pane so it's visible in
+   peripheral vision, not just in the status bar the eye may not be on. */
+#editor-pane.stale {
+  background: #241a1a;
+  transition: background-color 150ms ease;
+}
+#editor-pane.stale #editor { background: #241a1a; }
+#editor-pane.stale .cm-editor,
+#editor-pane.stale .cm-gutters {
+  background: #241a1a !important;
+}
 
 #snip-name {
   font: inherit;
