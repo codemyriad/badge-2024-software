@@ -1,0 +1,61 @@
+Make micropython/tools/mpy_ld.py (v1.28.0, sha256 aaec9bbbedb67716...) link
+esp-clang (LLVM Xtensa) objects correctly.  Apply to the copy of mpy_ld.py
+that is packed into the browser toolchain bundle (mp-natmod.tar.gz) and to
+any host-side copy used with clang-built objects:
+
+    patch <path-to>/mpy_ld.py mpy_ld_esp_clang.patch
+
+MUST BE RE-APPLIED whenever the micropython pin moves.  Both hunks are
+provably no-ops for gcc-built objects (see README "Root cause" section):
+
+Hunk 1 (asm_jump_xtensa): mask the J-instruction offset field to its 18-bit
+two's-complement encoding so the pre-layout trampoline-length probe
+(asm_jump_xtensa(0), offset -4) packs cleanly.  clang emits mpy_init as the
+first function (st_value 0), which crashed the stock probe and forced a
+4-byte .text padding workaround; with this hunk the padding is unnecessary.
+gcc output is unchanged: the final trampoline offset is always >= 4 and
+positive, where the mask is the identity.
+
+Hunk 2 (xtensa_l32r write-back): R_XTENSA_SLOT0_OP is a RELA relocation --
+the addend lives in the RELA entry (mpy_ld already consumes it via
+env.xt_literals to select the GOT/LIT slot, yielding `reloc`), NOT in the
+instruction's imm16 slot.  gcc always zeroes the slot, so upstream's
+"(slot + reloc) >> 2" works; LLVM MC leaves layout garbage there (usually
+0xFFFF), which pushed every l32r ~64 KiB past the literal pool: mpy_init
+loaded garbage instead of the mp_fun_table pointer and the first callx8
+crashed the chip (InstrFetchProhibited -> watchdog reboot).  Computing the
+imm16 purely from `reloc` is bit-identical to upstream whenever the slot is
+zero (all gcc objects), and correct for clang objects AND the clang-built
+libclang_rt.builtins.a / libm.a archive members, which no postprocessing
+step ever touches.  The floor arithmetic shift reproduces the hardware's
+((PC+3)&~3) rounding for all four instruction alignments.
+
+--- a/tools/mpy_ld.py
++++ b/tools/mpy_ld.py
+@@ -176,7 +176,10 @@
+
+ def asm_jump_xtensa(entry):
+     if fit_signed(17, entry):
+-        jump_op = (entry - 4) << 6 | 6
++        # esp-clang patch (hunk 1): mask to the 18-bit signed offset field so
++        # the pre-layout length probe (entry may be 0 => offset -4) packs
++        # cleanly; the mask is the identity for the positive final offsets.
++        jump_op = ((entry - 4) & 0x3FFFF) << 6 | 6
+         return struct.pack("<BH", jump_op & 0xFF, jump_op >> 8)
+     else:
+         raise LinkError("Large jumps are not yet supported on Xtensa")
+@@ -782,8 +785,12 @@
+     elif reloc_type == "xtensa_l32r":
+         l32r = unpack_u24le(env.full_text, r_offset)
+         assert l32r & 0xF == 1  # RI16 encoded l32r
+-        l32r_imm16 = l32r >> 8
+-        l32r_imm16 = (l32r_imm16 + reloc >> 2) & 0xFFFF
++        # esp-clang patch (hunk 2): R_XTENSA_SLOT0_OP is RELA -- the addend is
++        # in the RELA entry (already consumed via xt_literals), not in the
++        # imm16 slot.  gcc zeroes the slot (so this is bit-identical to the
++        # original there); LLVM MC leaves garbage (usually 0xFFFF), which sent
++        # every l32r ~64KiB past the literal pool and crashed on device.
++        l32r_imm16 = (reloc >> 2) & 0xFFFF
+         l32r = l32r & 0xFF | l32r_imm16 << 8
+         pack_u24le(env.full_text, r_offset, l32r)
+     else:

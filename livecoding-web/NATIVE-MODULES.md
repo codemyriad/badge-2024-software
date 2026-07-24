@@ -47,21 +47,33 @@ uses. Its limitation is equally plain: the public site is a static CDN
 deployment — there is no public build server, by design (the editor's
 zero-backend rule).
 
-**Browser-local (the destination).** Feasibility is proven:
-esp-clang (Espressif's LLVM) compiles xtensawin natmods that the *stock*
-`mpy_ld.py` accepts — verified against eight modules including upstream's
-`re`, `deflate` and `framebuf` examples, with correct windowed-ABI
-codegen, only `R_XTENSA_32`/`R_XTENSA_SLOT0_OP` relocations, and three
-deterministic object-file post-processing steps (entry-point padding,
-one section rename, a literal-addend rewrite) that are pure-Python ELF
-surgery. The plan therefore is: **clang.wasm** (esp-clang built for
-WebAssembly, Xtensa + wasm32 backends, running in a Web Worker) emits the
-ELF object; **`mpy_ld.py` + pyelftools run under Pyodide** — which the
-editor already ships — link it into the `.mpy`. No server anywhere,
-offline-capable, ~15–30 MB compressed one-time download. The wasm32
-backend rides along to enable a future *true C preview* (compiling the
-user's C against a dynruntime→CPython shim into a Pyodide-loadable
-module) so the simulator fallback becomes optional rather than necessary.
+**Browser-local (primary, shipped).** **clang.wasm** (esp-clang 19.1.2
+built for WebAssembly with Emscripten 5.0.3; Xtensa + wasm32 backends;
+frozen in-process `-cc1` argv) emits the ELF object in a Web Worker;
+**`mpy_ld.py` + pyelftools run under Pyodide** — which the editor already
+ships — link it into the `.mpy` (PYTHONHASHSEED pinned). No server
+anywhere, offline-capable after a ~15 MB one-time download from the
+immutable same-origin `/toolchains/clang-xtensa-v1/` bundle. Two
+clang-vs-gcc object deltas are handled by a pure-Python post-processor
+(`native-build/browser/postprocess_natmod.py`: one section rename +
+literal RELA addend folding), and one in a two-hunk patched `mpy_ld.py`
+shipped in the bundle (`mpy_ld_esp_clang.patch`): **stock mpy_ld adds the
+pre-existing `l32r` imm16 slot to its computed relocation, and LLVM —
+unlike GCC — leaves layout garbage (`0xFFFF`) in that slot** because the
+RELA addend is authoritative. Every literal load then resolved ~64 KiB
+past the module's literal pool: the first `callx8` jumped wild and
+watchdog-rebooted the badge. The patch computes the slot purely from the
+relocation (bit-identical for GCC objects — proven by relinking the GCC
+control), which also fixes clang-built *archive members* (compiler-rt)
+that per-object post-processing can never reach. The fixed pipeline
+passes the full QEMU battery (14/14, including a rodata/BSS-heavy
+module), the browser-built artifact is byte-identical to the
+QEMU-validated one, and the toolchain manifest's `runtimeValidated` flag
+is the server-side kill switch that keeps the browser compiler dark if a
+codegen issue ever surfaces again. The wasm32 backend rides along to
+enable a future *true C preview* (compiling the user's C against a
+dynruntime→CPython shim into a Pyodide-loadable module) so the simulator
+fallback becomes optional rather than necessary.
 
 Until clang.wasm lands, the deployed site ships **prebuilt artifacts** for
 the bundled demo projects (compiled at site-build time, content-addressed

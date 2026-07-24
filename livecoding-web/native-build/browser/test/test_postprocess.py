@@ -1,15 +1,26 @@
 #!/usr/bin/env python3
-"""Byte-identity proof for postprocess_natmod.py.
+"""Byte-identity + correctness proof for the clang natmod pipeline pieces
+owned by this repo: postprocess_natmod.py and mpy_ld_esp_clang.patch.
 
-Rebuilds fastcode, features1 and framebuf (framebuf exercises 41 literal
-addend fixups) with the native esp-clang driver, replacing the
-``llvm-objcopy --rename-section`` + ``fix_literal_addends.py`` steps with
-postprocess_natmod.py, then links with the stock worktree
-micropython/tools/mpy_ld.py and merges with mpy-tool.py
-(PYTHONHASHSEED=0), and asserts the resulting .mpy files are
-byte-identical to the reference artifacts produced by the original
-objcopy pipeline (fastcode additionally to the QEMU-validated
-fastcode-clang.mpy).
+For fastcode, features1 and framebuf (framebuf exercises 41 literal addend
+fixups) this test:
+
+1. applies mpy_ld_esp_clang.patch to a pristine copy of the worktree's
+   micropython/tools/mpy_ld.py (proves the patch still applies when the
+   micropython pin moves),
+2. builds each module with the browser pipeline: clang (NO padding
+   injection - patch hunk 1 makes it unnecessary), postprocess_natmod.py
+   (replacing ``llvm-objcopy --rename-section`` + fix_literal_addends.py),
+   patched mpy_ld, mpy-tool merge (PYTHONHASHSEED=0),
+3. asserts byte-identity with the reference artifacts produced by the
+   objcopy-based host pipeline (build-natmod-clang.sh), fastcode
+   additionally with the QEMU-validated fastcode-clang.mpy,
+4. runs audit_l32r.py on every built .mpy: each L32R must resolve into the
+   GOT/LIT pool.  This is the check that would have caught the l32r-slot
+   crash (LLVM MC leaves garbage imm16 slots that stock mpy_ld *added*
+   into its relocation, sending every literal load ~64 KiB out of the
+   module - instant InstrFetchProhibited/reboot at import),
+5. rebuilds fastcode a second time and asserts determinism.
 
 Needs the clang-xtensa scratch area (esp-clang toolchain + reference
 builds); skips cleanly when it is absent.  Override its location with
@@ -32,6 +43,8 @@ BROWSER_DIR = os.path.dirname(HERE)
 WORKTREE = os.path.abspath(os.path.join(BROWSER_DIR, "..", "..", ".."))
 MICROPYTHON = os.path.join(WORKTREE, "micropython")
 POSTPROCESS = os.path.join(BROWSER_DIR, "postprocess_natmod.py")
+MPY_LD_PATCH = os.path.join(BROWSER_DIR, "mpy_ld_esp_clang.patch")
+AUDIT = os.path.join(HERE, "audit_l32r.py")
 OUT_ROOT = os.path.join(HERE, "out")
 
 SCRATCH = os.environ.get(
@@ -80,6 +93,7 @@ def toolchain_available():
         os.path.isfile(CLANG)
         and os.access(CLANG, os.X_OK)
         and os.path.isdir(PYLIB)
+        and shutil.which("patch") is not None
         and all(
             os.path.isfile(p)
             for src, ref, extra in MODULES.values()
@@ -98,11 +112,29 @@ def run(cmd, cwd, env):
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
-def build_module(mod, src, outdir, env):
-    """The clang natmod pipeline with postprocess_natmod.py as step 3."""
+def make_patched_tools(dest):
+    """Copy the pure-python link tools out of the worktree micropython and
+    apply mpy_ld_esp_clang.patch to mpy_ld.py.  Mirrors what the bundle
+    re-assembly instructions in ../README.md do for mp-natmod.tar.gz."""
+    tools = os.path.join(dest, "tools")
+    py = os.path.join(dest, "py")
+    os.makedirs(tools)
+    os.makedirs(py)
+    for name in ("mpy_ld.py", "mpy-tool.py", "ar_util.py"):
+        shutil.copy(os.path.join(MICROPYTHON, "tools", name), tools)
+    # mpy_ld.py / mpy-tool.py import makeqstrdata from ../py
+    shutil.copy(os.path.join(MICROPYTHON, "py", "makeqstrdata.py"), py)
+    subprocess.run(
+        ["patch", os.path.join(tools, "mpy_ld.py"), MPY_LD_PATCH],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    return tools
+
+
+def build_module(mod, src, outdir, env, mptools):
+    """The browser natmod pipeline (no padding, postprocess, patched mpy_ld)."""
     build = os.path.join(outdir, "build")
     os.makedirs(build, exist_ok=True)
-    mptools = os.path.join(MICROPYTHON, "tools")
 
     # 1. qstr/config preprocess (pure python, arch independent)
     run([sys.executable, os.path.join(mptools, "mpy_ld.py"),
@@ -110,25 +142,20 @@ def build_module(mod, src, outdir, env):
          "-o", os.path.join(build, mod + ".config.h"), src],
         cwd=outdir, env=env)
 
-    # 2. inject 4 bytes of .text padding (mpy_init must not sit at offset 0)
-    with open(src) as f:
-        source = f.read()
-    pad_c = os.path.join(build, mod + ".pad.c")
-    with open(pad_c, "w") as f:
-        f.write('__asm__(".space 4");\n' + source)
-
-    # 3. compile with the native esp-clang driver
+    # 2. compile with the native esp-clang driver, straight from the source
+    #    (no '__asm__(".space 4");' padding: patch hunk 1 lets mpy_ld handle
+    #    mpy_init at .text offset 0)
     obj = os.path.join(build, mod + ".o")
     run([CLANG] + CFLAGS + [
          "-I" + os.path.dirname(src), "-I" + os.path.join(SCRATCH, "mp"),
          "-DMP_CONFIGFILE=<%s>" % os.path.join(build, mod + ".config.h"),
-         "-o", obj, "-c", pad_c],
+         "-o", obj, "-c", src],
         cwd=outdir, env=env)
 
-    # 4. THE STEP UNDER TEST — replaces llvm-objcopy + fix_literal_addends.py
+    # 3. THE STEP UNDER TEST — replaces llvm-objcopy + fix_literal_addends.py
     run([sys.executable, POSTPROCESS, obj], cwd=outdir, env=env)
 
-    # 5+6. stock worktree mpy_ld + mpy-tool merge, relative paths from outdir
+    # 4+5. patched mpy_ld + mpy-tool merge, relative paths from outdir
     #      (matches the reference pipeline, keeps the embedded source qstr short)
     run([sys.executable, os.path.join(mptools, "mpy_ld.py"),
          "--arch", "xtensawin", "--qstrs", "build/%s.config.h" % mod,
@@ -159,6 +186,8 @@ class TestPostprocessByteIdentity(unittest.TestCase):
             PYTHONPATH=PYLIB,
             PYTHONDONTWRITEBYTECODE="1",
         )
+        # patch application is itself part of the proof
+        cls.mptools = make_patched_tools(os.path.join(OUT_ROOT, "mp"))
         cls.proof = []
 
     @classmethod
@@ -171,14 +200,23 @@ class TestPostprocessByteIdentity(unittest.TestCase):
         src, ref, extra_refs = MODULES[mod]
         outdir = os.path.join(OUT_ROOT, mod)
         os.makedirs(outdir, exist_ok=True)
-        built = build_module(mod, src, outdir, self.env)
+        built = build_module(mod, src, outdir, self.env, self.mptools)
         built_sha = sha256(built)
         for reference in [ref] + extra_refs:
             self.assertEqual(
                 built_sha, sha256(reference),
                 "%s: built .mpy differs from %s" % (mod, reference),
             )
-        line = "%s: %d bytes sha256=%s BYTE-IDENTICAL to %s" % (
+        # every l32r must land in the GOT/LIT pool (the l32r-slot crash check)
+        audit = subprocess.run(
+            [sys.executable, AUDIT, built],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        )
+        self.assertEqual(
+            audit.returncode, 0,
+            "%s: audit_l32r failed:\n%s" % (mod, audit.stdout.decode()),
+        )
+        line = "%s: %d bytes sha256=%s BYTE-IDENTICAL to %s; l32r audit OK" % (
             mod, os.path.getsize(built), built_sha,
             ", ".join([ref] + extra_refs),
         )
@@ -192,6 +230,18 @@ class TestPostprocessByteIdentity(unittest.TestCase):
 
     def test_framebuf(self):
         self.check_module("framebuf")
+
+    def test_fastcode_deterministic(self):
+        src, _ref, _extra = MODULES["fastcode"]
+        shas = []
+        for i in (1, 2):
+            outdir = os.path.join(OUT_ROOT, "fastcode-det%d" % i)
+            os.makedirs(outdir, exist_ok=True)
+            shas.append(sha256(
+                build_module("fastcode", src, outdir, self.env, self.mptools)))
+        self.assertEqual(shas[0], shas[1], "pipeline output is not deterministic")
+        type(self).proof.append(
+            "fastcode built twice: identical sha256=%s (deterministic)" % shas[0])
 
 
 if __name__ == "__main__":

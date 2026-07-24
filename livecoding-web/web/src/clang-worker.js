@@ -151,8 +151,8 @@ const b64OfBytes = (bytes) => {
   return btoa(bin);
 };
 
-// clang stderr -> structured diagnostics. The compiled file is <mod>.pad.c
-// with one injected padding line, so its line numbers map back minus one.
+// clang stderr -> structured diagnostics, file paths mapped back to the
+// project's names (sources are staged flat; user line numbers are unchanged).
 function parseDiagnostics(raw, mod) {
   const out = [];
   const re = /^([^\s:]+):(\d+):(\d+):\s+(error|warning|fatal error):\s+(.*)$/gm;
@@ -160,9 +160,8 @@ function parseDiagnostics(raw, mod) {
   while ((m = re.exec(raw))) {
     let [, file, line, column, severity, message] = m;
     line = Number(line);
-    if (file.endsWith(`${mod}.pad.c`)) {
+    if (file.endsWith(`${mod}.c`)) {
       file = `native/${mod}.c`;
-      line = Math.max(1, line - 1);
     } else if (/^[A-Za-z0-9_]+\.h$/.test(file)) {
       file = `native/${file}`;
     } else if (!file.startsWith("native/")) {
@@ -183,7 +182,7 @@ function parseDiagnostics(raw, mod) {
 const scrub = (text, mod) =>
   text
     .replaceAll(`/work/${mod}/`, "")
-    .replaceAll(`${mod}.pad.c`, `native/${mod}.c`)
+    .replaceAll(`build/${mod}.c`, `native/${mod}.c`)
     .replaceAll("/mp/mp/", "micropython/");
 
 // --- the compile ------------------------------------------------------------------
@@ -201,14 +200,16 @@ os.makedirs(${JSON.stringify(work)} + "/build")
 `);
 
   // Sources land flat (native/foo.c -> foo.c) exactly like the reference
-  // pipeline; the main file gets the 4-byte .text padding line prepended
-  // (mpy_ld cannot handle mpy_init at .text+0 in clang's emission order).
+  // pipeline. No padding tricks: the bundled mpy_ld carries the esp-clang
+  // patch (see native-build/browser/mpy_ld_esp_clang.patch) that accepts
+  // mpy_init at .text+0 and computes l32r slots purely from the RELA
+  // relocations LLVM emits.
   let mainText = null;
   for (const [path, text] of Object.entries(sources)) {
     const flat = path.replace(/^native\//, "");
     if (flat === `${mod}.c`) {
-      mainText = `__asm__(".space 4");\n${text}`;
-      py.FS.writeFile(`${work}/build/${mod}.pad.c`, mainText);
+      mainText = text;
+      py.FS.writeFile(`${work}/build/${mod}.c`, mainText);
     } else {
       py.FS.writeFile(`${work}/${flat}`, text);
     }
@@ -219,7 +220,7 @@ os.makedirs(${JSON.stringify(work)} + "/build")
   let step = JSON.parse(
     runTool(py, JSON.stringify([
       "/mp/mp/tools/mpy_ld.py", "--arch", "xtensawin", "--preprocess",
-      "-o", `${work}/build/${mod}.config.h`, `${work}/build/${mod}.pad.c`,
+      "-o", `${work}/build/${mod}.config.h`, `${work}/build/${mod}.c`,
     ]))
   );
   if (step.code !== 0) {
@@ -255,7 +256,7 @@ os.makedirs(${JSON.stringify(work)} + "/build")
     clang.FS.writeFile(dest, bytes);
   }
   clang.FS.mkdirTree("/job/build");
-  clang.FS.writeFile(`/job/build/${mod}.pad.c`, mainText);
+  clang.FS.writeFile(`/job/build/${mod}.c`, mainText);
   clang.FS.writeFile(
     `/job/build/${mod}.config.h`,
     py.FS.readFile(`${work}/build/${mod}.config.h`)
@@ -268,14 +269,14 @@ os.makedirs(${JSON.stringify(work)} + "/build")
 
   const args = cc1.targets[CPU].map((a) =>
     a
-      .replaceAll("{MAIN}", `${mod}.pad.c`)
+      .replaceAll("{MAIN}", `${mod}.c`)
       .replaceAll("{RESOURCE}", "/rsrc")
       .replaceAll("{MP}", "/mp")
       .replaceAll("{SYSROOT_INC}", "/sysinc")
       .replaceAll("{SRCDIR}", ".")
       .replaceAll("{CONFIG_H}", `build/${mod}.config.h`)
       .replaceAll("{OUT}", `build/${mod}.o`)
-      .replaceAll("{IN}", `build/${mod}.pad.c`)
+      .replaceAll("{IN}", `build/${mod}.c`)
   );
   let rc;
   try {

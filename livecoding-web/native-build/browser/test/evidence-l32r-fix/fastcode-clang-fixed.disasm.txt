@@ -1,0 +1,42 @@
+
+/ev/fastcode-clang-fixed.fun.bin:     file format binary
+
+
+Disassembly of section .data:
+
+00000000 <.data>:
+   0:	000306        	j	0x10
+	...
+   f:	413600        	srli	a3, a0, 6
+  12:	128800        	andbc	b8, b8, b0
+  15:	18a8      	l32i.n	a10, a8, 4
+  17:	fffb61        	l32r	a6, 0x4 (0x0)
+  1a:	5658      	l32i.n	a5, a6, 20
+  1c:	0005e0        	callx8	a5
+  1f:	0a7d      	mov.n	a7, a10
+  21:	fff981        	l32r	a8, 0x8 (0x0)
+  24:	0118a2        	l16ui	a10, a8, 2
+  27:	d688      	l32i.n	a8, a6, 52
+  29:	fff8b1        	l32r	a11, 0xc (0x0)
+  2c:	0008e0        	callx8	a8
+  2f:	07ad      	mov.n	a10, a7
+  31:	0005e0        	callx8	a5
+  34:	0628      	l32i.n	a2, a6, 0
+  36:	f01d      	retw.n
+  38:	004136        	entry	a1, 32
+  3b:	fff251        	l32r	a5, 0x4 (0x0)
+  3e:	3548      	l32i.n	a4, a5, 12
+  40:	270c      	movi.n	a7, 2
+  42:	02ad      	mov.n	a10, a2
+  44:	07bd      	mov.n	a11, a7
+  46:	0004e0        	callx8	a4
+  49:	0a6d      	mov.n	a6, a10
+  4b:	03ad      	mov.n	a10, a3
+  4d:	07bd      	mov.n	a11, a7
+  4f:	0004e0        	callx8	a4
+  52:	aa6a      	add.n	a10, a10, a6
+  54:	4588      	l32i.n	a8, a5, 16
+  56:	07bd      	mov.n	a11, a7
+  58:	0008e0        	callx8	a8
+  5b:	0a2d      	mov.n	a2, a10
+  5d:	f01d      	retw.n
