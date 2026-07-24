@@ -16,7 +16,15 @@ export function initPwa({ onStatus = () => {} } = {}) {
   const bar = document.querySelector("#update-bar");
   const reloadBtn = document.querySelector("#btn-update-reload");
 
-  if (!("serviceWorker" in navigator)) {
+  // ?nosw disables offline caching and tears down any existing worker — for
+  // iterative development against a live server (the cache would otherwise
+  // serve a previous build).
+  const noSw = new URLSearchParams(location.search).has("nosw");
+  if (!("serviceWorker" in navigator) || noSw) {
+    if (noSw && "serviceWorker" in navigator) {
+      navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => r.unregister()));
+      caches?.keys?.().then((ks) => ks.forEach((k) => caches.delete(k)));
+    }
     return {
       supported: false,
       checkForUpdates: async () => "unsupported",

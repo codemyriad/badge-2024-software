@@ -103,12 +103,18 @@ const pending = new Map(); // id -> {resolve, onStatus}
 
 export async function probePreviewToolchain() {
   if (toolchainProbe && Date.now() - toolchainProbe.at < 60000) return toolchainProbe.available;
+  // ?previewforce=1 accepts the toolchain as soon as it exists, ignoring the
+  // runtimeValidated gate — for QA before the flag is flipped. Harmless in
+  // production (nobody adds the param).
+  const force =
+    typeof location !== "undefined" &&
+    new URLSearchParams(location.search).has("previewforce");
   let available = false;
   try {
     const r = await fetch(TOOLCHAIN_URL);
     if (r.ok) {
       const m = await r.json();
-      available = m?.runtimeValidated === true;
+      available = force || m?.runtimeValidated === true;
     }
   } catch {
     available = false;

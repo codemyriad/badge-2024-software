@@ -12,23 +12,13 @@
 // shared library; the link imports CPython symbols dynamically (resolved by
 // the sim's Pyodide at load) and exports only PyInit_<mod>.
 //
-// The toolchain bundle (~55 MB, immutable, browser-cached) is fetched once
-// from /toolchains/mpy-preview-v1/. Contract with that bundle:
-//   MANIFEST.json     {files, runtimeValidated, ...}
-//   clang.mjs         + clang.wasm.gz
-//   wasm-ld.mjs       + wasm-ld.wasm.gz
-//   preview-sysroot.tar.gz   shim/ (py/dynruntime.h + mpshim_runtime.c +
-//                            mpshim headers), pyinc/ (CPython 3.14 wasm
-//                            headers), eminc/ (emscripten wasm32 sysroot),
-//                            clang builtins if not in the clang bundle
-//   cc1-args-wasm.json  {cc1: [...tmpl], ld: [...tmpl], sources: [...],
-//                        includeDirs: [...]}  with {IN}/{OUT}/{QSTR}/{MOD}
-//
-// Protocol: {type:"compile", id, modules:[{name, sources:{path:text}}]}
-//   -> {type:"progress", id, note}
-//   -> {type:"result", id, response}  (same shape as build.js/native-build)
+// Toolchain: clang is reused from the badge bundle (clang-xtensa-v1) to avoid
+// a second ~14 MB download; wasm-ld + sysroot + the frozen arg vectors come
+// from mpy-preview-v1. Both immutable and browser-cached. The arg vectors and
+// sysroot layout are the authoritative contract (cc1-args-wasm.json).
 
-const BASE = "/toolchains/mpy-preview-v1/";
+const PREVIEW_BASE = "/toolchains/mpy-preview-v1/";
+const CLANG_BASE = "/toolchains/clang-xtensa-v1/";
 export const PREVIEW_TOOLCHAIN_ID =
   "shim-v1+cpython-3.14.2+emscripten-5.0.3+clang-esp-19.1.2";
 
@@ -41,7 +31,7 @@ async function gunzip(bytes) {
   return new Uint8Array(await new Response(s).arrayBuffer());
 }
 
-// ustar reader -> Map(path -> Uint8Array). Enough for our own tarballs.
+// ustar reader -> Map(path -> Uint8Array), stripping any leading "./".
 function untar(buf) {
   const files = new Map();
   const td = new TextDecoder();
@@ -52,7 +42,7 @@ function untar(buf) {
     let name = td.decode(header.subarray(0, 100)).replace(/\0.*$/, "");
     const prefix = td.decode(header.subarray(345, 500)).replace(/\0.*$/, "");
     if (prefix) name = prefix + "/" + name;
-    const size = parseInt(td.decode(header.subarray(124, 136)).replace(/\0.*$/, "").trim() || "0", 8);
+    const size = parseInt(td.decode(header.subarray(124, 136)).replace(/[^0-7]/g, "") || "0", 8);
     const type = String.fromCharCode(header[156]);
     off += 512;
     if (type === "0" || type === "\0") {
@@ -67,25 +57,25 @@ function untar(buf) {
 
 let bootPromise = null;
 
-async function fetchBytes(rel, note, id) {
+async function fetchBytes(url, note, id) {
   post({ type: "progress", id, note });
-  const r = await fetch(BASE + rel);
-  if (!r.ok) throw new Error(`${r.status} fetching ${BASE}${rel}`);
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`${r.status} fetching ${url}`);
   return new Uint8Array(await r.arrayBuffer());
 }
 
 async function ensureBoot(id) {
   if (bootPromise) return bootPromise;
   bootPromise = (async () => {
-    const clangUrl = new URL(BASE + "clang.mjs", self.location.origin).href;
-    const ldUrl = new URL(BASE + "wasm-ld.mjs", self.location.origin).href;
+    const clangUrl = new URL(CLANG_BASE + "clang.mjs", self.location.origin).href;
+    const ldUrl = new URL(PREVIEW_BASE + "wasm-ld.mjs", self.location.origin).href;
     const [clangMod, clangGz, ldMod, ldGz, sysrootGz, argsBytes] = await Promise.all([
       import(clangUrl),
-      fetchBytes("clang.wasm.gz", "downloading the C compiler (one-time)…", id),
+      fetchBytes(CLANG_BASE + "clang.wasm.gz", "downloading the C compiler (one-time)…", id),
       import(ldUrl),
-      fetchBytes("wasm-ld.wasm.gz", "downloading the linker…", id),
-      fetchBytes("preview-sysroot.tar.gz", "fetching headers + shim…", id),
-      fetchBytes("cc1-args-wasm.json", "fetching build config…", id),
+      fetchBytes(PREVIEW_BASE + "wasm-ld.wasm.gz", "downloading the linker…", id),
+      fetchBytes(PREVIEW_BASE + "preview-sysroot.tar.gz", "fetching headers + shim…", id),
+      fetchBytes(PREVIEW_BASE + "cc1-args-wasm.json", "fetching build config…", id),
     ]);
     post({ type: "progress", id, note: "unpacking the compiler…" });
     const [clangWasm, ldWasm, sysroot] = await Promise.all([
@@ -99,8 +89,9 @@ async function ensureBoot(id) {
       createLd: ldMod.default,
       clangWasm,
       ldWasm,
-      sysroot, // Map(path -> bytes)
-      args,
+      sysroot,
+      cc1: args.cc1, // flat template, placeholders {IN}/{OUT}/{QSTR}
+      ld: args.ld, // flat template, ends with {OUT}; objects appended after
     };
   })().catch((err) => {
     bootPromise = null;
@@ -143,7 +134,7 @@ function parseDiagnostics(raw, mod) {
   let m;
   while ((m = re.exec(raw))) {
     let [, file, line, column, severity, message] = m;
-    if (file.endsWith(`${mod}.c`) || file.endsWith(`${mod}.user.c`)) file = `native/${mod}.c`;
+    if (file.endsWith(`${mod}.user.c`) || file.endsWith(`${mod}.c`)) file = `native/${mod}.c`;
     else if (/^[A-Za-z0-9_]+\.h$/.test(file)) file = `native/${file}`;
     else if (!file.startsWith("native/")) file = null;
     out.push({
@@ -164,7 +155,9 @@ const b64 = (bytes) => {
   return btoa(s);
 };
 
-// --- compile one module -----------------------------------------------------------
+function fill(tmpl, vars) {
+  return tmpl.map((a) => a.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? vars[k] : `{${k}}`)));
+}
 
 function mountSysroot(fs, sysroot) {
   for (const [path, bytes] of sysroot) {
@@ -175,96 +168,95 @@ function mountSysroot(fs, sysroot) {
   }
 }
 
-function fillArgs(tmpl, vars) {
-  return tmpl.map((a) =>
-    a.replace(/\{(\w+)\}/g, (_, k) => (k in vars ? vars[k] : `{${k}}`))
-  );
-}
+// --- compile one module -----------------------------------------------------------
 
 async function compileModule(boot, mod, sources) {
-  const { createClang, createLd, clangWasm, ldWasm, sysroot, args } = boot;
-  const cName = `native/${mod}.c`;
-  const userC = sources[cName];
-  if (userC == null) throw new Error(`missing ${cName}`);
+  const { createClang, createLd, clangWasm, ldWasm, sysroot, cc1, ld } = boot;
+  const userC = sources[`native/${mod}.c`];
+  if (userC == null) throw new Error(`missing native/${mod}.c`);
+
+  const qstrH = qstrHeader(userC);
+  const glue = glueSource(mod);
+  const shimRuntime = sysroot.get("shim/mpshim_runtime.c");
+  const headers = {};
+  for (const [path, text] of Object.entries(sources)) {
+    const h = /^native\/([^/]+\.h)$/.exec(path);
+    if (h) headers[h[1]] = text;
+  }
 
   let stderr = "";
-  const clang = await createClang({
-    wasmBinary: clangWasm,
-    noInitialRun: true,
-    print: (s) => (stderr += s + "\n"),
-    printErr: (s) => (stderr += s + "\n"),
-    locateFile: (f) => BASE + f,
-  });
-  mountSysroot(clang.FS, sysroot);
-  clang.FS.mkdirTree("/work");
-  // The user module, plus its headers, the shim runtime, the generated glue.
-  clang.FS.writeFile(`/work/${mod}.user.c`, userC);
-  for (const [path, text] of Object.entries(sources)) {
-    const m = /^native\/([^/]+\.h)$/.exec(path);
-    if (m) {
-      clang.FS.writeFile(`/work/${m[1]}`, text);
+  // clang.wasm tears down LLVM's option registry after each callMain, so
+  // reusing an instance rejects the -mllvm flags on the 2nd run. One fresh
+  // instance per translation unit (its documented usage). The sysroot is
+  // small (~70 headers); mounting it per TU is cheap next to the compile.
+  async function compileTU(input, out, qstr, workFiles) {
+    const clang = await createClang({
+      wasmBinary: clangWasm,
+      noInitialRun: true,
+      print: (s) => (stderr += s + "\n"),
+      printErr: (s) => (stderr += s + "\n"),
+      locateFile: (f) => CLANG_BASE + f,
+    });
+    mountSysroot(clang.FS, sysroot);
+    clang.FS.mkdirTree("/work");
+    for (const [name, bytes] of Object.entries(workFiles)) {
+      clang.FS.writeFile(`/work/${name}`, bytes);
     }
-  }
-  clang.FS.writeFile(`/work/${mod}.qstr.h`, qstrHeader(userC));
-  clang.FS.writeFile(`/work/${mod}.glue.c`, glueSource(mod));
-  clang.FS.chdir("/work");
-
-  // Compile each TU. The shim runtime + glue use fixed flags; the user module
-  // additionally force-includes its qstr header.
-  const objects = [];
-  const compile = (input, out, extra = []) => {
-    const argv = [
-      ...fillArgs(args.cc1, { IN: input, OUT: out, QSTR: `${mod}.qstr.h`, MOD: mod }),
-      ...extra,
-    ];
+    clang.FS.chdir("/work");
     let rc;
     try {
-      rc = clang.callMain(argv);
+      rc = clang.callMain(fill(cc1, { IN: input, OUT: out, QSTR: qstr }));
     } catch (err) {
       rc = -1;
       stderr += `\nclang crashed: ${err?.message || err}`;
     }
-    return rc;
-  };
-
-  if (compile(`${mod}.user.c`, `${mod}.o`, ["-include", `${mod}.qstr.h`]) !== 0) {
-    return { ok: false, raw: scrub(stderr), diagnostics: parseDiagnostics(stderr, mod) };
+    return rc === 0 ? clang.FS.readFile(`/work/${out}`) : null;
   }
-  objects.push(`/work/${mod}.o`);
-  // The shim runtime is identical for every module; compile it too (small).
-  clang.FS.writeFile("/work/mpshim_runtime.c", new TextDecoder().decode(sysroot.get("shim/mpshim_runtime.c")));
-  if (compile("mpshim_runtime.c", "mpshim_runtime.o") !== 0) {
-    return { ok: false, raw: scrub(stderr), diagnostics: parseDiagnostics(stderr, mod) };
-  }
-  objects.push("/work/mpshim_runtime.o");
-  if (compile(`${mod}.glue.c`, `${mod}.glue.o`) !== 0) {
-    return { ok: false, raw: scrub(stderr), diagnostics: parseDiagnostics(stderr, mod) };
-  }
-  objects.push(`/work/${mod}.glue.o`);
 
-  // Read objects out, hand them to wasm-ld.
-  const objBytes = objects.map((p) => clang.FS.readFile(p));
+  // The unchanged user module (force-including its qstr header + any sibling
+  // native/*.h), the shim runtime, and the generated PyInit glue.
+  const userObj = await compileTU(`${mod}.user.c`, `${mod}.o`, `${mod}.qstr.h`, {
+    [`${mod}.user.c`]: userC,
+    [`${mod}.qstr.h`]: qstrH,
+    ...headers,
+  });
+  if (!userObj) return { ok: false, raw: scrub(stderr), diagnostics: parseDiagnostics(stderr, mod) };
 
-  const ld = await createLd({
+  const shimObj = await compileTU("mpshim_runtime.c", "mpshim_runtime.o", "empty.qstr.h", {
+    "mpshim_runtime.c": shimRuntime,
+    "empty.qstr.h": "",
+  });
+  if (!shimObj) return { ok: false, raw: scrub(stderr), diagnostics: parseDiagnostics(stderr, mod) };
+
+  const glueObj = await compileTU(`${mod}.glue.c`, `${mod}.glue.o`, "empty.qstr.h", {
+    [`${mod}.glue.c`]: glue,
+    "empty.qstr.h": "",
+  });
+  if (!glueObj) return { ok: false, raw: scrub(stderr), diagnostics: parseDiagnostics(stderr, mod) };
+
+  const objs = [
+    [`${mod}.o`, userObj],
+    ["mpshim_runtime.o", shimObj],
+    [`${mod}.glue.o`, glueObj],
+  ];
+
+  const linker = await createLd({
     wasmBinary: ldWasm,
     noInitialRun: true,
+    thisProgram: "wasm-ld",
     print: (s) => (stderr += s + "\n"),
     printErr: (s) => (stderr += s + "\n"),
-    locateFile: (f) => BASE + f,
+    locateFile: (f) => PREVIEW_BASE + f,
   });
-  ld.FS.mkdirTree("/work");
-  objects.forEach((p, i) => ld.FS.writeFile(`/work/${p.split("/").pop()}`, objBytes[i]));
+  linker.FS.mkdirTree("/work");
+  for (const [name, bytes] of objs) linker.FS.writeFile(`/work/${name}`, bytes);
+  linker.FS.chdir("/work");
   const soName = `${mod}.so`;
-  const ldArgv = fillArgs(args.ld, {
-    OUT: soName,
-    OBJS: "", // objects appended below
-    MOD: mod,
-  }).filter((a) => a !== "");
-  const fullLd = [...ldArgv, ...objects.map((p) => p.split("/").pop())];
-  ld.FS.chdir("/work");
+  // ld template ends with {OUT}; append the object basenames after it.
+  const ldArgv = [...fill(ld, { OUT: soName }), ...objs.map(([n]) => n)];
   let rc;
   try {
-    rc = ld.callMain(fullLd);
+    rc = linker.callMain(ldArgv);
   } catch (err) {
     rc = -1;
     stderr += `\nwasm-ld crashed: ${err?.message || err}`;
@@ -276,7 +268,7 @@ async function compileModule(boot, mod, sources) {
       diagnostics: [{ file: null, line: null, column: null, severity: "error", message: scrub(stderr).trim().split("\n").pop() || "link failed" }],
     };
   }
-  const so = ld.FS.readFile(`/work/${soName}`);
+  const so = linker.FS.readFile(`/work/${soName}`);
   return { ok: true, raw: scrub(stderr), so };
 }
 
