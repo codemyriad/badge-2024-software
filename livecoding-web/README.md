@@ -15,7 +15,7 @@ Live: <https://protogon.codemyriad.io/editor/>
 
 ## The programs you edit
 
-The editor opens with fifteen small badge apps as starting points — take one,
+The editor opens with sixteen small badge apps as starting points — take one,
 drag its numbers until it feels like yours, rename it, show someone. Each is a
 plain, unmodified badge app (`<name>/app.py`, a `class … (app.App)` with
 `__app_export__`); nothing in the file is editor-specific — the editor just
@@ -23,7 +23,7 @@ reads the source. Where one builds on prior art its header says so
 ("Credits:" / "See also:").
 
 <details>
-<summary>Browse the fifteen — host-sim renders (logic + composition, not real badge colour/timing); ⬤ = also drives the ring LEDs</summary>
+<summary>Browse the sixteen — host-sim renders (logic + composition, not real badge colour/timing); ⬤ = also drives the ring LEDs</summary>
 
 <table>
 <tr>
@@ -52,6 +52,12 @@ reads the source. Where one builds on prior art its header says so
 <td align="center"><img src="timescope/timescope.gif" width="200"><br><b>15 · <code>timescope</code></b> — Multiplication circle ⬤<br><sub>times-table chords fold into cardioids</sub><br><sub>LEFT/RIGHT table · UP/DOWN speed · CONFIRM pins</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Cardioid#Cardioid_as_envelope_of_a_pencil_of_lines">multiplication circles</a></sub></td>
 </tr>
 </table>
+
+**16 · `fastcode`** — part of the app is **written in C**: `native/fastcode.c`
+compiles (in your browser) to a MicroPython dynamic native module the badge
+imports at runtime — no firmware rebuild, no reflashing. The preview runs a
+plain-Python fallback with the same API. See
+[`web/c-modules.md`](web/c-modules.md).
 </details>
 
 ## Writing programs the editor understands

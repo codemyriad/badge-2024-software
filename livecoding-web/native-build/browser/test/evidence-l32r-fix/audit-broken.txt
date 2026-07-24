@@ -1,0 +1,9 @@
+/tmp/claude-1000/-home-silvio-dev-badge-2024-software/6e90a876-226d-4727-a773-dfacf5bafa13/scratchpad/clang-xtensa/fastcode-clang-BROKEN-l32r-slots.mpy: fun_data 99 bytes
+  trampoline: j fun_data+0x14
+  entry insn: 364100 (ENTRY ok)
+  literal pool: fun_data[4:0x14)
+    0x001b: l32r a6  imm16=0x3ffa -> fun_data+-0x2fffc *** OUT OF POOL ***
+    0x0025: l32r a8  imm16=0x3ff8 -> fun_data+-0x2fff8 *** OUT OF POOL ***
+    0x002d: l32r a11 imm16=0x3ff7 -> fun_data+-0x2fff4 *** OUT OF POOL ***
+    0x003f: l32r a5  imm16=0x3ff1 -> fun_data+-0x2fffc *** OUT OF POOL ***
+  4 l32r checked: FAIL

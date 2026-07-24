@@ -17,6 +17,10 @@ import { slimPython, EEPROM_BUDGET } from "./source.js";
 import { createMockPort } from "./mockserial.js";
 import { compileMpy } from "./mpy.js";
 import { portOpenHelp } from "./port-help.js";
+import { parseBundle, badgePyFiles, cModules, mainSource } from "./files.js";
+
+const te = new TextEncoder();
+const totalBytes = (files) => files.reduce((n, f) => n + f.payload.length, 0);
 
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) =>
@@ -50,7 +54,7 @@ function versionBelow(v, min) {
   return false;
 }
 
-export function initFlash({ getCode, getName }) {
+export function initFlash({ getCode, getName, getNativeArtifacts = () => ({ needed: false, files: [] }) }) {
   const dialog = $("#flash-dialog");
   const mock = new URLSearchParams(location.search).has("mockserial");
 
@@ -60,8 +64,11 @@ export function initFlash({ getCode, getName }) {
     interrupted: false, // we stopped the scheduler: owe the badge a reboot
     firmware: undefined, // reported version string, or null if unknown
     devices: [],
-    slim: "",
-    mpy: null, // Uint8Array | null
+    pyFiles: [], // [{fname, payload}] — slimmed .py files of the project
+    cMods: [], // C modules in the project
+    nativeFiles: [], // [{fname, payload}] — compiled .mpy natives, when built
+    cUnbuilt: false, // C modules present but not built: flashing is blocked
+    mpy: null, // Uint8Array | null — app.py compiled to app.mpy
     mpyError: null,
     chosen: null,
     error: "",
@@ -243,13 +250,26 @@ export function initFlash({ getCode, getName }) {
 
   // --- flash ---------------------------------------------------------------------
 
+  // The exact file set a flash would write: slimmed .py files (app.py swapped
+  // for the compiled app.mpy when that format is chosen) plus the compiled
+  // native .mpy modules.
+  function flashFiles(useMpy) {
+    const py = useMpy
+      ? [
+          { fname: "app.mpy", payload: state.mpy },
+          ...state.pyFiles.filter((f) => f.fname !== "app.py"),
+        ]
+      : state.pyFiles;
+    return [...py, ...state.nativeFiles];
+  }
+
   async function flash(token) {
     if (!isCurrent(token) || state.phase !== "pick") return;
     const dev = state.devices.find((d) => d.port === state.chosen);
     const client = state.client;
-    if (!dev || !client) return;
+    if (!dev || !client || state.cUnbuilt) return;
     const useMpy = state.form.fmt === "mpy" && state.mpy;
-    const payload = useMpy ? state.mpy : new TextEncoder().encode(state.slim);
+    const files = flashFiles(useMpy);
     const vid = parseHex(state.form.vid, DEFAULT_VID);
     const pid = parseHex(state.form.pid, DEFAULT_PID);
     const name = state.form.name.replace(/[^\x20-\x7e]/g, "").slice(0, 9) || "myapp";
@@ -257,7 +277,11 @@ export function initFlash({ getCode, getName }) {
     state.log = [];
     state.rebooted = false;
     setPhase("flashing");
-    logLine(`flashing ${payload.length} bytes (${useMpy ? "app.mpy" : "app.py"}) to port ${dev.port}…`);
+    logLine(
+      `flashing ${totalBytes(files)} bytes (` +
+        files.map((f) => f.fname).join(", ") +
+        `) to port ${dev.port}…`
+    );
 
     try {
       const script = buildFlashScript({
@@ -265,8 +289,7 @@ export function initFlash({ getCode, getName }) {
         name,
         vid,
         pid,
-        fname: useMpy ? "app.mpy" : "app.py",
-        payload,
+        files,
       });
       let failed = null;
       const stages = {
@@ -283,10 +306,12 @@ export function initFlash({ getCode, getName }) {
           logLine(`✗ ${ev.stage}: ${ev.error}`, "err");
         } else if (ev.stage === "done") {
           logLine("✓ done");
+        } else if (ev.stage === "file") {
+          logLine(`✓ ${ev.fname} (${ev.bytes} bytes)`);
         } else if (stages[ev.stage]) {
           let extra = "";
           if (ev.stage === "format") extra = ` (${ev.free} bytes free)`;
-          if (ev.stage === "write") extra = ` (${ev.bytes} bytes)`;
+          if (ev.stage === "write") extra = ` (${ev.bytes} bytes, ${ev.files} file${ev.files === 1 ? "" : "s"})`;
           logLine(`✓ ${stages[ev.stage]}${extra}`);
         }
       });
@@ -328,17 +353,26 @@ export function initFlash({ getCode, getName }) {
   // --- payload preparation ---------------------------------------------------------
 
   async function preparePayloads(token) {
-    const code = getCode();
-    const slim = slimPython(code);
+    const files = parseBundle(getCode());
+    const appSource = mainSource(files);
     if (!isCurrent(token)) return;
 
-    state.slim = slim;
+    state.pyFiles = badgePyFiles(files).map(({ name, text }) => ({
+      fname: name,
+      payload: te.encode(slimPython(text)),
+    }));
+    state.cMods = cModules(files).map((m) => m.name);
+    const native = getNativeArtifacts();
+    state.nativeFiles = native.needed && native.files
+      ? native.files.map((f) => ({ fname: f.fname, payload: f.payload }))
+      : [];
+    state.cUnbuilt = native.needed && !native.files;
     state.mpy = null;
     state.mpyError = null;
     let mpy = null;
     let mpyError = null;
     try {
-      mpy = await compileMpy(code);
+      mpy = await compileMpy(appSource);
     } catch (err) {
       mpyError = err?.message || String(err);
     }
@@ -472,7 +506,9 @@ export function initFlash({ getCode, getName }) {
   }
 
   function renderPick() {
-    const pyBytes = new TextEncoder().encode(state.slim).length;
+    const pyBytes = totalBytes(flashFiles(false));
+    const extraCount = state.pyFiles.length - 1 + state.nativeFiles.length;
+    const extraNote = extraCount > 0 ? ` (+${extraCount} module file${extraCount === 1 ? "" : "s"})` : "";
     const devs = state.devices;
     const flashable = devs.filter((d) => d.writable && d.alen === 2);
     if (state.chosen == null || !flashable.some((d) => d.port === state.chosen)) {
@@ -506,8 +542,9 @@ export function initFlash({ getCode, getName }) {
         .join("")}</div>`;
     }
 
+    const mpyBytes = state.mpy ? totalBytes(flashFiles(true)) : 0;
     const mpyLabel = state.mpy
-      ? `app.mpy — compiled bytecode, ${state.mpy.length} bytes ${bar(state.mpy.length)}`
+      ? `app.mpy — compiled bytecode, ${mpyBytes} bytes${extraNote} ${bar(mpyBytes)}`
       : state.mpyError
         ? `app.mpy — <span class="err">compile failed</span>`
         : `app.mpy — compiling…`;
@@ -515,7 +552,8 @@ export function initFlash({ getCode, getName }) {
     // .mpy can only be chosen once it has compiled; fall back otherwise.
     if (state.form.fmt === "mpy" && !state.mpy) state.form.fmt = "py";
     const useMpy = state.form.fmt === "mpy" && state.mpy;
-    const overBudget = (useMpy ? state.mpy.length : pyBytes) > EEPROM_BUDGET;
+    const overBudget = totalBytes(flashFiles(useMpy)) > EEPROM_BUDGET;
+    const cBlocked = state.cUnbuilt;
 
     const fwv = parseVersion(state.firmware);
     const fwWarn =
@@ -537,7 +575,7 @@ export function initFlash({ getCode, getName }) {
           <legend>format</legend>
           <label><input type="radio" name="flash-fmt" id="flash-fmt-py"
             ${state.form.fmt === "py" ? "checked" : ""}>
-            app.py — source, comments stripped, ${pyBytes} bytes ${bar(pyBytes)}</label>
+            app.py — source, comments stripped, ${pyBytes} bytes${extraNote} ${bar(pyBytes)}</label>
           <label><input type="radio" name="flash-fmt" id="flash-fmt-mpy"
             ${state.mpy ? "" : "disabled"} ${useMpy ? "checked" : ""}> ${mpyLabel}</label>
           <p class="dim flash-note">.mpy is ~half the size but tied to the firmware's
@@ -554,8 +592,14 @@ export function initFlash({ getCode, getName }) {
           <label>pid <input id="flash-pid" value="${esc(state.form.pid)}" size="6"></label>
         </details>
       </div>
+      ${cBlocked
+        ? `<p class="flash-err">This project's C module${state.cMods.length === 1 ? "" : "s"}
+           (${state.cMods.map(esc).join(", ")}) ${state.cMods.length === 1 ? "isn't" : "aren't"}
+           compiled yet — close this dialog and press <b>build for badge</b> in the bar
+           under the file tabs, then flash again.</p>`
+        : ""}
       <button class="tbtn flash-primary" data-act="flash"
-        ${state.chosen == null || overBudget ? "disabled" : ""}>
+        ${state.chosen == null || overBudget || cBlocked ? "disabled" : ""}>
         flash port ${state.chosen ?? "—"}</button>
       ${overBudget ? `<span class="err">too big for the ~${(EEPROM_BUDGET / 1024).toFixed(1)} KB EEPROM budget</span>` : ""}
       <button class="tbtn" data-act="rescan">rescan</button>
@@ -616,7 +660,8 @@ export function initFlash({ getCode, getName }) {
     state.devices = [];
     state.chosen = null;
     state.firmware = undefined;
-    state.slim = "";
+    state.pyFiles = [];
+    state.cMods = [];
     state.mpy = null;
     state.mpyError = null;
     state.error = "";

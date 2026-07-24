@@ -3,8 +3,16 @@
 A live code editor for the badge: your MicroPython running in a web page next
 to its source, redrawing as you type — no run button, no reload, no install.
 Break the code and the badge keeps running the last working version while the
-error is pinned to the offending line. The fifteen demos in the parent folder
+error is pinned to the offending line. The sixteen demos in the parent folder
 are just starting points — open one, or start blank.
+
+Projects can be **multi-file**, including **C native modules**: `＋ → C
+module` in the file tab bar creates `native/<name>.c` (compiled to a
+`<name>.mpy` the badge imports at runtime — no firmware reflash) plus a
+plain-Python simulator fallback the preview runs. User guide:
+[`c-modules.md`](c-modules.md) · pipeline/architecture:
+[`../NATIVE-MODULES.md`](../NATIVE-MODULES.md) · build service:
+[`../native-build/README.md`](../native-build/README.md).
 
 Direct-manipulation editing: **drag** any number literal to change it, or
 **double-click** it (**tap** on a touchscreen) for a slider; **tap** a colour
@@ -103,13 +111,24 @@ deployment with:
 
 The script fetches only to verify the remote tip; it never pulls or changes
 source. It builds, runs the test suite, uploads and byte-checks an immutable
-`builds/<build-id>/` asset directory, then promotes `build-info.json` and
-`index.html`, purges BunnyCDN, and verifies every public object. Previous build
-directories deliberately remain valid for already-cached entry points. Fix and
-push `main`, then rerun the script if any guard fails; do not bypass the checks.
-Bunny must retain its editor HTML/build-info edge rule with zero edge and
-browser cache time so returning browsers revalidate the entry point; versioned
-assets can retain the long cache policy.
+`builds/<build-id>/` asset directory, then promotes `build-info.json`,
+`index.html` and `sw.js`, purges BunnyCDN, and verifies every public object.
+Previous build directories deliberately remain valid for already-cached entry
+points. Fix and push `main`, then rerun the script if any guard fails; do not
+bypass the checks. Bunny must retain its editor HTML/build-info edge rule with
+zero edge and browser cache time so returning browsers revalidate the entry
+point; versioned assets can retain the long cache policy.
+
+**Service worker promotion (PWA).** `build.sh` emits `dist/sw.js` with an
+empty `ASSET_PREFIX` (the flat local layout). A deploy must promote it to the
+target root next to `index.html` after rewriting exactly one line —
+`const ASSET_PREFIX = ""` → `const ASSET_PREFIX = "builds/<build-id>/"` — so
+the scope-relative precache list resolves into the immutable namespace. The
+whole-zone purge each deploy keeps the edge copy fresh (browsers bypass HTTP
+cache for the worker script itself). The editor then works fully offline
+after one visit (the ~15 MB C toolchain is cached on first build, or
+explicitly from the ? dialog) and announces new deploys with a reload bar —
+no cache-clearing rituals, ever.
 
 ## What's actually running
 

@@ -18,9 +18,12 @@ import {
   buildWriteAppScript,
   jsonLineParser,
   isValidAppName,
+  isValidAppFileName,
+  bytesToB64,
 } from "./badge-scripts.js";
 
 const b64ToBytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const te = new TextEncoder();
 
 export function initBadgeFs({ mock = false } = {}) {
   async function connect(anyDevice) {
@@ -120,13 +123,22 @@ export function initBadgeFs({ mock = false } = {}) {
       return new TextDecoder().decode(b64ToBytes(read.b64 || ""));
     },
 
-    // Write /apps/<name>/app.py (compile + space + readback verified on the
-    // badge), then reboot so the launcher re-imports it. onEvent forwards each
-    // "!J" stage to the dialog. Throws on any failing stage.
+    // Write a whole app under /apps/<name>/ (compile + space + readback
+    // verified on the badge), then reboot so the launcher re-imports it.
+    // `source` is either a string (written as app.py, the classic path) or
+    // [{path, text | bytes}] for multi-file apps — .mpy artifacts ride as
+    // bytes. onEvent forwards each "!J" stage to the dialog. Throws on any
+    // failing stage.
     async writeApp(name, source, { anyDevice = false, onProgress, onEvent } = {}) {
       if (!isValidAppName(name)) throw new Error("bad app name");
+      const list = typeof source === "string" ? [{ path: "app.py", text: source }] : source;
+      const files = list.map((f) => {
+        if (!isValidAppFileName(f.path)) throw new Error(`bad file name: ${f.path}`);
+        const bytes = f.bytes ?? te.encode(f.text ?? "");
+        return { path: f.path, b64: bytesToB64(bytes) };
+      });
       const events = [];
-      await session(buildWriteAppScript({ name, source }), {
+      await session(buildWriteAppScript({ name, files }), {
         anyDevice,
         onProgress,
         timeoutMs: 60000,

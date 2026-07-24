@@ -12,7 +12,22 @@ import {
   clearRuntimeError,
   replaceDoc,
   setEditable,
+  languageForFile,
 } from "./editor.js";
+import {
+  MAIN_FILE,
+  parseBundle,
+  makeBundle,
+  listFiles,
+  cModules,
+  moduleNameError,
+  cModuleTemplate,
+  pyFallbackTemplate,
+  ensureImportShim,
+} from "./files.js";
+import { buildProject, artifactFiles } from "./build.js";
+import { initSensors } from "./sensors.js";
+import { initPwa } from "./pwa.js";
 import { initLibrary } from "./library.js";
 import { initFlash } from "./flash.js";
 import { initBadge } from "./badge.js";
@@ -47,6 +62,7 @@ const BUTTONS = [
 // ---------------------------------------------------------------------------
 let worker = null;
 let workerReady = false;
+let sensors = null; // merged IMU sources (device motion / hover / tilt pad)
 // `runningSrc` belongs to the current Worker. `lastGoodSrc` is only recovery
 // history: carrying it across a Worker reboot is useful, but claiming that the
 // new Worker is already running it is not.
@@ -86,6 +102,9 @@ let desiredPending = false;
 let previewUnavailable = false;
 let diagnosticSrc = null;
 let diagnosticKind = null;
+let diagnosticFile = null;
+let diagnosticLine = null;
+let diagnosticMessage = null;
 let retryDesiredOnRecovery = false;
 let recoveryRejectedSrc = null;
 let recoveryFallbackId = null;
@@ -96,6 +115,28 @@ const stableSources = []; // at most two sources that ran without an early crash
 
 const BOOT_TIMEOUT_MS = 90000;
 const STABILITY_MS = 3000;
+
+// ---------------------------------------------------------------------------
+// The open project: a map of file name -> text, one file visible at a time.
+// Everything downstream of the editor (drafts, run-state, the worker swap,
+// previews) sees the whole project as ONE bundle string (files.js), so a
+// Python-only project behaves byte-for-byte like the old single-file editor.
+// ---------------------------------------------------------------------------
+const project = {
+  files: { [MAIN_FILE]: "" },
+  active: MAIN_FILE,
+  editable: true,
+};
+
+function getBundle() {
+  return makeBundle(project.files);
+}
+
+// Load a bundle into the project, keeping the active tab when it survives.
+function setProjectFromBundle(bundle) {
+  project.files = parseBundle(bundle);
+  if (!(project.active in project.files)) project.active = MAIN_FILE;
+}
 
 // ---------------------------------------------------------------------------
 // Badge chrome
@@ -136,6 +177,8 @@ function buildBadge() {
   }
 
   // Pointer tilt = IMU. Hover moves a virtual bubble level toward the pointer.
+  // Routed through the sensors module so it can merge with the tilt pad and
+  // real device motion (hover wins while hovering, then releases).
   let rafPending = false;
   badge.addEventListener("pointermove", (ev) => {
     if (rafPending) return;
@@ -146,10 +189,10 @@ function buildBadge() {
       const nx = ((ev.clientX - r.left) / r.width - 0.5) * 2; // -1..1
       const ny = ((ev.clientY - r.top) / r.height - 0.5) * 2;
       // Tilt "toward" the pointer, in m/s^2 (badge apps expect ~±4.9 ≈ 30°).
-      send({ type: "acc", x: nx * 4.9, y: ny * 4.9 });
+      sensors?.setHover(nx * 4.9, ny * 4.9);
     });
   });
-  badge.addEventListener("pointerleave", () => send({ type: "acc", x: 0, y: 0 }));
+  badge.addEventListener("pointerleave", () => sensors?.setHover(null, null));
 }
 
 function setButton(i, down) {
@@ -229,13 +272,28 @@ function clearDiagnostic() {
   if (editor) clearRuntimeError(editor);
   diagnosticSrc = null;
   diagnosticKind = null;
+  diagnosticFile = null;
+  diagnosticLine = null;
+  diagnosticMessage = null;
+  renderTabs();
 }
 
-function showDiagnosticFor(src, kind, line, message) {
+// A diagnostic names the project file it belongs to. It is pinned in the
+// editor only while that file's tab is active; other tabs show an error dot
+// and re-pin it when opened.
+function showDiagnosticFor(src, kind, line, message, file = MAIN_FILE) {
   if (!editor || previewUnavailable || src == null || src !== editorSrc) return false;
-  showRuntimeError(editor, line ?? 1, message);
   diagnosticSrc = src;
   diagnosticKind = kind;
+  diagnosticFile = file in project.files ? file : MAIN_FILE;
+  diagnosticLine = line ?? 1;
+  diagnosticMessage = message;
+  if (diagnosticFile === project.active) {
+    showRuntimeError(editor, diagnosticLine, message);
+  } else {
+    clearRuntimeError(editor);
+  }
+  renderTabs();
   return true;
 }
 
@@ -271,6 +329,7 @@ function noteEditorSource(src, { run = true } = {}) {
   );
   if (!src.trim()) clearTimeout(captureTimer);
   renderRunState();
+  scheduleNativeBuildCheck(src);
 }
 
 function requestSwap(src, { trackDesired = true } = {}) {
@@ -605,7 +664,7 @@ function onWorkerMessage(msg) {
     case "captured": {
       if (!msg.bitmap) break;
       const tag = msg.id;
-      const currentHash = previews.hashSrc(editor.state.doc.toString());
+      const currentHash = previews.hashSrc(getBundle());
       const isCurrent =
         tag?.key &&
         library &&
@@ -638,7 +697,7 @@ function onWorkerMessage(msg) {
           failedSrc === desiredSrc &&
           failedSrc === editorSrc
         ) {
-          showDiagnosticFor(failedSrc, "swap", msg.line, msg.message);
+          showDiagnosticFor(failedSrc, "swap", msg.line, msg.message, msg.file);
           desiredPending = false;
           renderRunState();
         }
@@ -649,7 +708,7 @@ function onWorkerMessage(msg) {
         // A failed fresh-instance probe leaves the old instance, and therefore
         // the same source text, running. Surface the error without claiming the
         // preview contains an older edit.
-        showDiagnosticFor(runningSrc, "reset", msg.line, msg.message);
+        showDiagnosticFor(runningSrc, "reset", msg.line, msg.message, msg.file);
         renderRunState();
         break;
       }
@@ -674,7 +733,7 @@ function onWorkerMessage(msg) {
         const failedSrc = runningSrc;
         runtimeFailedSrc = ownsRunningSource ? failedSrc : null;
         if (ownsRunningSource) {
-          showDiagnosticFor(failedSrc, "crash", msg.line, msg.message);
+          showDiagnosticFor(failedSrc, "crash", msg.line, msg.message, msg.file);
         }
         recoverWorker(`✗ ${msg.message} — rebooting with stable code`, {
           failedSrc: ownsRunningSource ? failedSrc : null,
@@ -834,6 +893,319 @@ function renderRunState() {
 }
 
 // ---------------------------------------------------------------------------
+// File tabs — the project's files across the top of the editor
+// ---------------------------------------------------------------------------
+// app.py is always first and undeletable. A C module tab shows its build
+// product ("native/fastcode.c → fastcode.mpy"); the hint bar under the tabs
+// explains what the active file is for. Tabs only appear once a project has
+// more than one file, so the single-file experience is untouched.
+
+function fileLabel(name) {
+  return name.startsWith("native/") ? name.slice("native/".length) : name;
+}
+
+function renderTabs() {
+  const bar = $("#file-tabs");
+  if (!bar) return;
+  const names = listFiles(project.files);
+  // The bar is also the "Add file" entry point, so it shows even for a
+  // single-file project — except for read-only buffers (compiled apps),
+  // which can't grow files.
+  bar.hidden = project.editable === false && names.length === 1;
+  bar.textContent = "";
+  if (bar.hidden) {
+    updateFileHint();
+    return;
+  }
+  for (const name of names) {
+    const tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = "file-tab";
+    tab.dataset.file = name;
+    tab.classList.toggle("active", name === project.active);
+    const isC = languageForFile(name) === "c";
+    const cMod = /^native\/([^/]+)\.c$/.exec(name);
+    tab.title = cMod
+      ? `${name} — compiles to ${cMod[1]}.mpy; the badge imports it as “import ${cMod[1]}”`
+      : name === MAIN_FILE
+        ? "the app entry point"
+        : name;
+    if (diagnosticFile === name && diagnosticSrc === editorSrc) {
+      tab.classList.add("has-error");
+    }
+    const label = document.createElement("span");
+    label.textContent = fileLabel(name);
+    if (isC) label.className = "file-tab-c";
+    tab.appendChild(label);
+    tab.addEventListener("click", () => switchFile(name));
+    if (name !== MAIN_FILE && project.editable !== false) {
+      const close = document.createElement("span");
+      close.className = "file-tab-close";
+      close.textContent = "✕";
+      close.title = `remove ${name} from the project`;
+      close.setAttribute("role", "button");
+      close.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        removeFile(name);
+      });
+      tab.appendChild(close);
+    }
+    bar.appendChild(tab);
+  }
+  if (project.editable !== false) bar.appendChild(makeAddButton());
+  updateFileHint();
+}
+
+function makeAddButton() {
+  const wrap = document.createElement("div");
+  wrap.className = "file-add";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "file-tab file-add-btn";
+  btn.title = "add a file to this project";
+  btn.setAttribute("aria-label", "add a file");
+  btn.textContent = "＋";
+  const menu = document.createElement("div");
+  menu.className = "file-add-menu";
+  menu.hidden = true;
+  const addItem = (label, hint, onPick) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.innerHTML = `${label}<span class="file-add-hint">${hint}</span>`;
+    item.addEventListener("click", () => {
+      menu.hidden = true;
+      onPick();
+    });
+    menu.appendChild(item);
+  };
+  addItem("C module", "native code, compiled for the badge's ESP32-S3", () =>
+    promptNewModule("c")
+  );
+  addItem("Python module", "import it from app.py", () => promptNewModule("py"));
+  btn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    menu.hidden = !menu.hidden;
+  });
+  document.addEventListener("pointerdown", (ev) => {
+    if (!menu.hidden && !wrap.contains(ev.target)) menu.hidden = true;
+  });
+  wrap.append(btn, menu);
+  return wrap;
+}
+
+function promptNewModule(kind) {
+  const what = kind === "c" ? "C module" : "Python module";
+  const name = prompt(
+    `Name for the new ${what}?\n\nLowercase letters, digits and _ — it becomes ` +
+      `“import <name>” in your Python code.`,
+    kind === "c" ? "fastcode" : "helpers"
+  );
+  if (name == null) return;
+  const trimmed = name.trim();
+  const err = moduleNameError(trimmed);
+  if (err) {
+    alert(err);
+    return;
+  }
+  // The app's folder isn't importable on the badge by default; give app.py
+  // the sys.path shim so "import <module>" works there too.
+  project.files[MAIN_FILE] = ensureImportShim(project.files[MAIN_FILE] ?? "");
+  if (kind === "c") {
+    const cPath = `native/${trimmed}.c`;
+    const pyPath = `${trimmed}.py`;
+    if (project.files[cPath]) return alert(`${cPath} already exists`);
+    project.files[cPath] = cModuleTemplate(trimmed);
+    // The simulator fallback is what makes the module runnable in the preview
+    // right away; it is not installed on the badge (see files.js).
+    if (!project.files[pyPath]) project.files[pyPath] = pyFallbackTemplate(trimmed);
+    projectStructureChanged(cPath);
+  } else {
+    const pyPath = `${trimmed}.py`;
+    if (project.files[pyPath]) return alert(`${pyPath} already exists`);
+    project.files[pyPath] =
+      `# ${pyPath} — import it from app.py:  import ${trimmed}\n\n`;
+    projectStructureChanged(pyPath);
+  }
+}
+
+function removeFile(name) {
+  if (name === MAIN_FILE || !(name in project.files)) return;
+  const cMod = /^native\/([^/]+)\.c$/.exec(name);
+  const also =
+    cMod && project.files[`${cMod[1]}.py`] !== undefined
+      ? `\n(Its simulator fallback ${cMod[1]}.py stays; remove it separately if unused.)`
+      : "";
+  if (!confirm(`Remove ${name} from this project?${also}`)) return;
+  delete project.files[name];
+  projectStructureChanged(project.active === name ? MAIN_FILE : project.active);
+}
+
+// A file was added or removed: reflect it everywhere an edit would be.
+function projectStructureChanged(showFile) {
+  project.active = showFile in project.files ? showFile : MAIN_FILE;
+  renderTabs();
+  const bundle = getBundle();
+  library?.onCodeChanged(bundle);
+  replaceDoc(editor, project.files[project.active], {
+    lang: languageForFile(project.active),
+    notify: false,
+  });
+  restoreDiagnosticForActiveFile();
+  noteEditorSource(bundle);
+  requestSwap(bundle, { trackDesired: false });
+}
+
+function switchFile(name) {
+  if (!(name in project.files) || name === project.active) return;
+  project.active = name;
+  renderTabs();
+  replaceDoc(editor, project.files[name], {
+    lang: languageForFile(name),
+    notify: false,
+  });
+  restoreDiagnosticForActiveFile();
+}
+
+function restoreDiagnosticForActiveFile() {
+  if (!editor) return;
+  if (
+    diagnosticFile === project.active &&
+    diagnosticSrc === editorSrc &&
+    diagnosticMessage != null
+  ) {
+    showRuntimeError(editor, diagnosticLine ?? 1, diagnosticMessage);
+  } else {
+    clearRuntimeError(editor);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Native build state — the project's C modules and their compiled .mpy
+// ---------------------------------------------------------------------------
+// Recomputed (debounced) on every project change: cached and prebuilt
+// artifacts are found automatically; actually invoking a compiler is always
+// an explicit Build click. The badge write paths consume nativeBuild.
+let nativeBuild = { status: "none" }; // none|checking|unbuilt|building|built|failed|unavailable
+let nativeBuildSeq = 0;
+let nativeBuildTimer = null;
+
+function scheduleNativeBuildCheck(bundle) {
+  clearTimeout(nativeBuildTimer);
+  nativeBuildTimer = setTimeout(() => refreshNativeBuild(bundle), 600);
+}
+
+async function refreshNativeBuild(bundle) {
+  const token = ++nativeBuildSeq;
+  const files = parseBundle(bundle);
+  if (!cModules(files).length) {
+    nativeBuild = { status: "none" };
+    updateFileHint();
+    return;
+  }
+  nativeBuild = { status: "checking" };
+  updateFileHint();
+  const result = await buildProject(files, { allowEndpoint: false });
+  if (token !== nativeBuildSeq) return;
+  nativeBuild = result || { status: "none" };
+  updateFileHint();
+}
+
+async function runNativeBuild() {
+  const bundle = getBundle();
+  const files = parseBundle(bundle);
+  if (!cModules(files).length) return;
+  const token = ++nativeBuildSeq;
+  nativeBuild = { status: "building", note: "starting…" };
+  updateFileHint();
+  const result = await buildProject(files, {
+    force: false,
+    onStatus: (note) => {
+      if (token === nativeBuildSeq && nativeBuild.status === "building") {
+        nativeBuild.note = note;
+        updateFileHint();
+      }
+    },
+  });
+  if (token !== nativeBuildSeq) return;
+  nativeBuild = result;
+  updateFileHint();
+  if (result.status === "built") {
+    const names = Object.keys(result.artifacts).join(", ");
+    logConsole(`✓ native build: ${names} (${result.source})`, "out");
+  } else if (result.status === "failed") {
+    for (const d of result.diagnostics) {
+      logConsole(
+        `✗ ${d.file ?? "native build"}:${d.line ?? "?"}: ${d.severity ?? "error"}: ${d.message}`,
+        "err"
+      );
+    }
+    if (result.rawOutput) logConsole(result.rawOutput, "err");
+    const first = result.diagnostics.find((d) => d.severity !== "warning") ||
+      result.diagnostics[0];
+    if (first && first.file) {
+      showDiagnosticFor(getBundle(), "compile", first.line, first.message, first.file);
+    }
+  } else if (result.status === "unavailable") {
+    logConsole(`✗ native build: ${result.reason}`, "err");
+  }
+}
+
+// The badge-ready artifact list, or null when the project's C modules aren't
+// built (callers show their own guidance).
+function nativeArtifactsForInstall() {
+  const files = parseBundle(getBundle());
+  if (!cModules(files).length) return { needed: false, files: [] };
+  if (nativeBuild.status === "built" && nativeBuild.artifacts) {
+    return { needed: true, files: artifactFiles(nativeBuild.artifacts) };
+  }
+  return { needed: true, files: null };
+}
+
+// The explanatory line under the tabs whenever the project has C modules:
+// what the active file becomes, where it runs, and the build state.
+function updateFileHint() {
+  const hint = $("#file-hint");
+  if (!hint) return;
+  const files = project.files;
+  const mods = cModules(files);
+  const cMod = /^native\/([^/]+)\.c$/.exec(project.active);
+  if (!cMod && !mods.length) {
+    hint.hidden = true;
+    return;
+  }
+
+  let explain = "";
+  if (cMod) {
+    const name = cMod[1];
+    const hasFallback = `${name}.py` in files;
+    explain =
+      `C module: compiles to <b>${name}.mpy</b> → <code>import ${name}</code> on the badge. ` +
+      (hasFallback
+        ? `The preview runs <b>${name}.py</b> instead (browsers can't run ESP32-S3 code). `
+        : `No <b>${name}.py</b> fallback — the preview can't run this module. `);
+  }
+
+  let buildHtml = "";
+  const s = nativeBuild.status;
+  if (s === "built") {
+    const src = nativeBuild.source === "cache" ? "cached" : nativeBuild.source;
+    buildHtml = `<span class="build-ok">✓ built for ESP32-S3 (${src})</span>`;
+  } else if (s === "building" || s === "checking") {
+    buildHtml = `<span class="build-busy">${s === "building" ? (nativeBuild.note || "building…") : "checking…"}</span>`;
+  } else if (s === "failed") {
+    buildHtml = `<span class="build-err">✗ build failed — see the marked line / console</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
+  } else if (s === "unavailable") {
+    buildHtml = `<span class="build-err">no compiler reachable</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
+  } else if (mods.length) {
+    buildHtml = `<span class="build-todo">not built yet</span> <button id="btn-native-build" class="tbtn build-btn">build for badge</button>`;
+  }
+
+  hint.innerHTML = explain + buildHtml;
+  hint.hidden = false;
+  $("#btn-native-build")?.addEventListener("click", () => void runNativeBuild());
+}
+
+// ---------------------------------------------------------------------------
 // Console panel
 // ---------------------------------------------------------------------------
 function logConsole(text, stream) {
@@ -928,6 +1300,101 @@ function bindTransport() {
 }
 
 // ---------------------------------------------------------------------------
+// Sensors: the tilt pad + the "use device motion" toggle
+// ---------------------------------------------------------------------------
+function bindSensors() {
+  const pad = $("#tilt-pad");
+  const dot = $("#tilt-dot");
+  if (pad && dot) sensors.bindPad(pad, dot);
+
+  const btn = $("#btn-devmotion");
+  if (!btn) return;
+  if (!sensors.supported) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const paint = () => {
+    const on = sensors.deviceOn();
+    btn.classList.toggle("on", on);
+    btn.title = on
+      ? "using this device's motion sensors — tap to stop"
+      : "tilt the badge by tilting this device";
+    btn.setAttribute("aria-pressed", String(on));
+  };
+  paint();
+  btn.addEventListener("click", async () => {
+    if (sensors.deviceOn()) {
+      sensors.disableDevice();
+    } else {
+      try {
+        const granted = await sensors.enableDevice();
+        if (!granted) logConsole("device motion permission was denied", "err");
+      } catch (err) {
+        logConsole(`device motion unavailable: ${err?.message || err}`, "err");
+      }
+    }
+    paint();
+  });
+}
+
+// ---------------------------------------------------------------------------
+// PWA: offline caching status + the update / cache-compiler controls
+// ---------------------------------------------------------------------------
+function bindPwa() {
+  const pwa = initPwa({});
+  const status = $("#pwa-status");
+  const cacheBtn = $("#btn-cache-toolchain");
+  const updateBtn = $("#btn-check-update");
+  if (!pwa.supported) {
+    if (status) status.textContent = "(this browser has no service worker — online only)";
+    cacheBtn?.setAttribute("disabled", "");
+    updateBtn?.setAttribute("disabled", "");
+    return;
+  }
+
+  const paintToolchain = async () => {
+    if (!cacheBtn) return;
+    if (await pwa.toolchainCached()) {
+      cacheBtn.textContent = "✓ C compiler cached for offline";
+      cacheBtn.disabled = true;
+    }
+  };
+  void paintToolchain();
+
+  cacheBtn?.addEventListener("click", async () => {
+    cacheBtn.disabled = true;
+    cacheBtn.textContent = "caching…";
+    const result = await pwa.cacheToolchain(({ done, total, bytes }) => {
+      cacheBtn.textContent = `caching… ${done}/${total} (${(bytes / 1e6).toFixed(1)} MB)`;
+    });
+    if (result.ok) {
+      cacheBtn.textContent = `✓ C compiler cached for offline (${(result.bytes / 1e6).toFixed(1)} MB)`;
+    } else {
+      cacheBtn.textContent = "cache the C compiler for offline (~15 MB)";
+      cacheBtn.disabled = false;
+      logConsole(`✗ compiler caching failed: ${result.reason}`, "err");
+    }
+  });
+
+  updateBtn?.addEventListener("click", async () => {
+    updateBtn.disabled = true;
+    updateBtn.textContent = "checking…";
+    const outcome = await pwa.checkForUpdates();
+    updateBtn.textContent =
+      outcome === "up-to-date"
+        ? "✓ up to date"
+        : outcome === "update-available"
+          ? "update found — see the reload bar"
+          : "check for updates";
+    setTimeout(() => {
+      updateBtn.textContent = "check for updates";
+      updateBtn.disabled = false;
+    }, 4000);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Chrome: programs drawer, info window, "new" button
 // ---------------------------------------------------------------------------
 let drawerReturnFocus = null;
@@ -982,9 +1449,12 @@ function bindChrome({ newSnippet }) {
 // Wire-up
 // ---------------------------------------------------------------------------
 async function main() {
+  sensors = initSensors({ send });
   buildBadge();
   bindKeyboard();
   bindTransport();
+  bindSensors();
+  bindPwa();
   const float = initFloat();
   const device = initDevice();
   // Authorizing a badge inside the flash (or on-badge) dialog adds a port
@@ -1011,21 +1481,31 @@ async function main() {
   editor = createEditor({
     parent: editorHost,
     doc: "",
-    onChange: (src, options = {}) => {
+    // The editor edits ONE project file; everything downstream tracks the
+    // whole project as a bundle string.
+    onChange: (text, options = {}) => {
+      project.files[project.active] = text;
+      const bundle = getBundle();
       // A run:false document is an explanatory compiled-app placeholder, not
       // editable source. Keep any same-name source draft storage-neutral.
-      if (options.run !== false) library?.onCodeChanged(src);
+      if (options.run !== false) library?.onCodeChanged(bundle);
       device.setSourceAvailable(options.run !== false);
-      noteEditorSource(src, options);
+      noteEditorSource(bundle, options);
+      if (project.active !== MAIN_FILE && /^native\//.test(project.active)) {
+        updateFileHint(); // fallback presence can change wording
+      }
     },
-    onRun: (src) => {
-      if (!src.trim()) {
-        noteEditorSource(src);
+    onRun: (text) => {
+      project.files[project.active] = text;
+      const bundle = getBundle();
+      if (!bundle.trim()) {
+        noteEditorSource(bundle);
         return;
       }
-      requestSwap(src);
+      requestSwap(bundle);
     },
   });
+  renderTabs();
 
   spawnWorker();
   startWatchdog();
@@ -1050,10 +1530,21 @@ async function main() {
   // hash.
   library = await initLibrary({
     // Compiled (.mpy) on-badge apps open view-only; library toggles this per ref.
-    setEditable: (editable) => setEditable(editor, editable),
+    setEditable: (editable) => {
+      project.editable = editable;
+      setEditable(editor, editable);
+      renderTabs();
+    },
     badge,
-    setCode: (src, options) => replaceDoc(editor, src, options),
-    getCode: () => editor.state.doc.toString(),
+    setCode: (bundle, options) => {
+      setProjectFromBundle(bundle);
+      renderTabs();
+      replaceDoc(editor, project.files[project.active], {
+        ...options,
+        lang: languageForFile(project.active),
+      });
+    },
+    getCode: () => getBundle(),
     onTitle: (name) => {
       document.title = `${name} · Tildagon live badge editor`;
     },
@@ -1066,6 +1557,7 @@ async function main() {
     // Reverting hides the revert button under the pointer, which would drop
     // focus on the body; give it to the code instead.
     onReverted: focusCode,
+    getNativeArtifacts: nativeArtifactsForInstall,
     onFlashRequest: async (ref) => {
       // Cards are clickable while the first demo is still loading; until
       // library/flash exist there is nothing to flash yet.
@@ -1082,8 +1574,9 @@ async function main() {
   if (document.activeElement === document.body) focusCode();
 
   flash = initFlash({
-    getCode: () => editor.state.doc.toString(),
+    getCode: () => getBundle(),
     getName: () => library.currentName(),
+    getNativeArtifacts: nativeArtifactsForInstall,
   });
 
   // Long-running scripts keep evolving visually: refresh the running
@@ -1095,7 +1588,7 @@ async function main() {
     if (!key) return;
     send({
       type: "capture",
-      id: { key, hash: previews.hashSrc(editor.state.doc.toString()) },
+      id: { key, hash: previews.hashSrc(getBundle()) },
     });
   }, 10000);
 
@@ -1109,12 +1602,23 @@ async function main() {
     float,
     device,
     previews,
-    setCode: (src, options) => replaceDoc(editor, src, options),
-    getCode: () => editor.state.doc.toString(),
+    setCode: (bundle, options) => {
+      setProjectFromBundle(bundle);
+      renderTabs();
+      replaceDoc(editor, project.files[project.active], {
+        ...options,
+        lang: languageForFile(project.active),
+      });
+    },
+    getCode: () => getBundle(),
     isReady: () => workerReady,
     lastGood: () => lastGoodSrc,
     running: () => runningSrc,
     setDrawer,
+    // Multi-file project hooks (QA + tinkering).
+    project,
+    switchFile,
+    getFiles: () => ({ ...project.files }),
   };
 }
 

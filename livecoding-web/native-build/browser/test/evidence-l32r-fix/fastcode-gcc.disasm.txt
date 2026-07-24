@@ -1,0 +1,42 @@
+
+/ev/fastcode-gcc.fun.bin:     file format binary
+
+
+Disassembly of section .data:
+
+00000000 <.data>:
+   0:	000d06        	j	0x38
+	...
+   f:	413600        	srli	a3, a0, 6
+  12:	00          	.byte	00
+  13:	fffc61        	l32r	a6, 0x4 (0x0)
+  16:	02ad      	mov.n	a10, a2
+  18:	3658      	l32i.n	a5, a6, 12
+  1a:	02a0b2        	movi	a11, 2
+  1d:	0005e0        	callx8	a5
+  20:	0a7d      	mov.n	a7, a10
+  22:	2b0c      	movi.n	a11, 2
+  24:	03ad      	mov.n	a10, a3
+  26:	0005e0        	callx8	a5
+  29:	4688      	l32i.n	a8, a6, 16
+  2b:	2b0c      	movi.n	a11, 2
+  2d:	a7aa      	add.n	a10, a7, a10
+  2f:	0008e0        	callx8	a8
+  32:	0a2d      	mov.n	a2, a10
+  34:	f01d      	retw.n
+  36:	360000        	ee.ldf.64.xp	f0, f3, a0, a0
+  39:	710041        	l32r	a4, 0xfffdc43c
+  3c:	88fff2        	s32ri	a15, a15, 0x220
+  3f:	575812        	s16i	a1, a8, 174
+  42:	0128a2        	l32i	a10, a8, 4
+  45:	0005e0        	callx8	a5
+  48:	fff091        	l32r	a9, 0x8 (0x0)
+  4b:	d788      	l32i.n	a8, a7, 52
+  4d:	ffefb1        	l32r	a11, 0xc (0x0)
+  50:	0a6d      	mov.n	a6, a10
+  52:	0119a2        	l16ui	a10, a9, 2
+  55:	0008e0        	callx8	a8
+  58:	06ad      	mov.n	a10, a6
+  5a:	0005e0        	callx8	a5
+  5d:	0728      	l32i.n	a2, a7, 0
+  5f:	f01d      	retw.n

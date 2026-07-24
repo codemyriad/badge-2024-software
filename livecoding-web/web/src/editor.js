@@ -12,6 +12,7 @@ import {EditorView, ViewPlugin, Decoration, WidgetType, keymap, hoverTooltip} fr
 import {indentWithTab} from "@codemirror/commands";
 import {EditorState, Transaction, Compartment, StateField, StateEffect, Prec} from "@codemirror/state";
 import {python, pythonLanguage} from "@codemirror/lang-python";
+import {cpp} from "@codemirror/lang-cpp";
 import {syntaxTree, ensureSyntaxTree, syntaxHighlighting, HighlightStyle, indentUnit} from "@codemirror/language";
 import {highlightSelectionMatches} from "@codemirror/search";
 import {tags as t} from "@lezer/highlight";
@@ -1658,6 +1659,18 @@ const editorConfigs = new WeakMap();
 // Toggled at runtime so a compiled (.mpy) on-badge app can open view-only.
 const editableComp = new Compartment();
 
+// Swapped per file: python() for .py buffers, cpp() for the C modules of a
+// multi-file project. A Compartment keeps the rest of the extension stack
+// (scrubbable numbers, lint gutter, theme) identical across languages.
+const languageComp = new Compartment();
+
+const langExtension = (lang) => (lang === "c" ? cpp() : python());
+
+// Which language a project file is edited in.
+export function languageForFile(name) {
+  return /\.(c|h)$/.test(name || "") ? "c" : "python";
+}
+
 // Make the buffer read-only (or writable again). Read-only apps (a compiled
 // .mpy pulled from the badge) show explanatory text but cannot be edited,
 // because the device does not contain their Python source.
@@ -1687,7 +1700,7 @@ export function createEditor({
   const extensions = [
     editableComp.of([]),
     basicSetup,
-    python(),
+    languageComp.of(langExtension("python")),
     houseIndent,
     inputHygiene,
     // A caret resting in a name lights its other occurrences; basicSetup's
@@ -1757,7 +1770,10 @@ export function clearRuntimeError(view) {
 // Load a different logical document. A fresh EditorState deliberately resets
 // undo/redo: allowing Ctrl+Z to cross a snippet boundary restores the previous
 // script's text while the library still attributes it to the new script.
-export function replaceDoc(view, text, {run = true} = {}) {
+// `lang` selects the syntax ("python" default, "c" for native modules);
+// `notify:false` skips the documentLoaded hooks — used when switching tabs
+// WITHIN a project, where the project as a whole hasn't changed.
+export function replaceDoc(view, text, {run = true, lang = "python", notify = true} = {}) {
   closeActiveSlider();
   const config = editorConfigs.get(view);
   if (!config) {
@@ -1772,9 +1788,12 @@ export function replaceDoc(view, text, {run = true} = {}) {
   }
   config.cancelPending();
   view.setState(EditorState.create({ doc: text, extensions: config.extensions }));
-  // Recreating the state resets the compartment to its default. Restore the
-  // current mode so replacing a compiled on-badge app cannot accidentally
-  // make its buffer writable.
+  // Recreating the state resets the compartments to their defaults. Restore
+  // the current mode so replacing a compiled on-badge app cannot accidentally
+  // make its buffer writable, and give non-Python files their syntax.
+  if (lang !== "python") {
+    view.dispatch({ effects: languageComp.reconfigure(langExtension(lang)) });
+  }
   setEditable(view, config.editable);
-  config.documentLoaded(text, {run});
+  if (notify) config.documentLoaded(text, {run});
 }

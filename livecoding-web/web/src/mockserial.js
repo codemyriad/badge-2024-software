@@ -91,33 +91,45 @@ export function createMockPort() {
       return;
     }
     if (src.includes('D = "/apps/"') && src.includes("def run():")) {
+      // buildWriteAppScript: FILES = json.loads("<json of [[path, b64]...]>")
       const name = src.match(/^NAME = (".*")$/m)?.[1];
-      const srcLit = src.match(/^SRC = (".*")$/m)?.[1];
+      const filesLit = src.match(/^FILES = json\.loads\((".*")\)$/m)?.[1];
       const appName = name ? JSON.parse(name) : "";
-      const source = srcLit ? JSON.parse(srcLit) : "";
-      await sleep(60);
+      const files = filesLit ? JSON.parse(JSON.parse(filesLit)) : [];
+      await sleep(40);
+      J({ stage: "compile", ok: true });
+      await sleep(30);
       J({ stage: "space", ok: true, free: 128000 });
-      await sleep(120);
-      const bytes = new TextEncoder().encode(source).length;
+      let total = 0;
+      let source = null;
+      for (const [path, b64] of files) {
+        await sleep(50);
+        const bytes = atob(b64 || "").length;
+        total += bytes;
+        if (path === "app.py") {
+          source = new TextDecoder().decode(
+            Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+          );
+        }
+        J({ stage: "file", ok: true, path, bytes });
+      }
       // Persist so a follow-up read reflects the edit (round-trip QA).
       const prev = MOCK_APPS.get(appName) || { mpy: false, meta: {} };
-      MOCK_APPS.set(appName, { ...prev, py: true, source });
-      J({ stage: "write", ok: true, bytes });
+      MOCK_APPS.set(appName, { ...prev, py: source != null, source });
+      J({ stage: "write", ok: true, bytes: total, files: files.length });
       return;
     }
     const portMatch = src.match(/^PORT = (\d+)/m);
     if (portMatch) {
+      // FLASH_TEMPLATE: FILES = [... json.loads("<json of [[fname, b64]...]>")]
       const port = Number(portMatch[1]);
-      const isPy = src.includes('"app.py"') && !src.includes('"app.mpy"');
-      const b64 = src.match(/a2b_base64\("([^"]*)"\)/)?.[1] || "";
-      const bytes = b64 ? atob(b64).length : 0;
+      const filesLit = src.match(/json\.loads\((".*")\)\]$/m)?.[1];
+      const files = filesLit ? JSON.parse(JSON.parse(filesLit)) : [];
       const J = (o) => emit("!J" + JSON.stringify(o) + "\r\n");
       await sleep(80);
       J({ stage: "detect", ok: true, addr: 0x50 });
-      if (isPy) {
-        await sleep(60);
-        J({ stage: "compile", ok: true });
-      }
+      await sleep(60);
+      J({ stage: "compile", ok: true });
       await sleep(120);
       if (port === 5) {
         J({ stage: "header", ok: false,
@@ -128,8 +140,14 @@ export function createMockPort() {
       emit("4 ioctl 5\r\n"); // firmware noise the parser must ignore
       await sleep(200);
       J({ stage: "format", ok: true, free: 6656 });
-      await sleep(250);
-      J({ stage: "write", ok: true, bytes });
+      let total = 0;
+      for (const [fname, b64] of files) {
+        await sleep(120);
+        const bytes = atob(b64 || "").length;
+        total += bytes;
+        J({ stage: "file", ok: true, fname, bytes });
+      }
+      J({ stage: "write", ok: true, bytes: total, files: files.length });
       J({ stage: "done", ok: true });
     }
   }

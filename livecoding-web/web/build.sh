@@ -191,6 +191,32 @@ for name in os.listdir(demos_dir):
     else:
         n, title, blurb = 999, name, ""
     shutil.copy(app, os.path.join(out, f"{name}.py"))
+    # Multi-file demos (C native modules + their fallbacks): ship a bundle
+    # JSON next to the plain app.py. The serialization mirrors web/src/files.js
+    # makeBundle() BYTE-FOR-BYTE (app.py first, rest sorted, compact JSON) —
+    # the editor compares bundle strings for dirty tracking, so a shipped
+    # bundle that re-serializes differently would open as instantly edited.
+    demo_dir = os.path.join(demos_dir, name)
+    extra = {}
+    for fn in sorted(os.listdir(demo_dir)):
+        if fn.endswith(".py") and fn != "app.py":
+            extra[fn] = open(os.path.join(demo_dir, fn)).read()
+    native_dir = os.path.join(demo_dir, "native")
+    if os.path.isdir(native_dir):
+        for fn in sorted(os.listdir(native_dir)):
+            if fn.endswith((".c", ".h")):
+                extra[f"native/{fn}"] = open(os.path.join(native_dir, fn)).read()
+    is_bundle = bool(extra)
+    if is_bundle:
+        ordered = {"app.py": open(app).read()}
+        for key in sorted(extra):
+            ordered[key] = extra[key]
+        bundle = json.dumps(
+            {"__tlp_files__": 1, "files": ordered},
+            separators=(",", ":"), ensure_ascii=False,
+        )
+        with open(os.path.join(out, f"{name}.json"), "w") as f:
+            f.write(bundle)
     # Bundled gallery thumbnail: an emulator-captured frame, committed next
     # to the demo (regenerate via renderPreviewPack — see web/README.md).
     preview = os.path.join(demos_dir, name, "preview.png")
@@ -198,7 +224,10 @@ for name in os.listdir(demos_dir):
         shutil.copy(preview, os.path.join(out, f"{name}.png"))
     else:
         missing_previews.append(name)
-    entries.append({"id": name, "n": n, "title": title, "blurb": blurb})
+    entry = {"id": name, "n": n, "title": title, "blurb": blurb}
+    if is_bundle:
+        entry["files"] = True
+    entries.append(entry)
 entries.sort(key=lambda e: e["n"])
 with open(os.path.join(out, "demos.json"), "w") as f:
     json.dump(entries, f, indent=1)
@@ -265,6 +294,32 @@ EOF
 
 # --- 3c. hardware bring-up notes ------------------------------------------------
 cp "$HERE/hardware-notes.md" "$DIST/hardware-notes.md"
+cp "$HERE/c-modules.md" "$DIST/c-modules.md"
+
+# --- 3c. prebuilt native artifacts (demo C modules) --------------------------------
+# Demos with native/ C modules ship their compiled .mpy as content-addressed
+# natmods/<key>.json so the deployed (static, serverless) site can flash them
+# with zero compile infrastructure. Building needs docker + the pinned IDF
+# image; when absent we fall back to whatever native-build/out/ already holds.
+echo ">> prebuilt native artifacts"
+mkdir -p "$DIST/natmods"
+NATIVE_BUILD_DIR="$HERE/../native-build"
+if docker info >/dev/null 2>&1; then
+  python3 "$NATIVE_BUILD_DIR/prebuild_demos.py" \
+    || { echo "   ERROR: demo native build failed"; exit 1; }
+else
+  echo "   docker unavailable: shipping existing native-build/out/ artifacts as-is"
+fi
+if compgen -G "$NATIVE_BUILD_DIR/out/*.json" >/dev/null; then
+  cp "$NATIVE_BUILD_DIR/out/"*.json "$DIST/natmods/"
+  echo "   $(ls "$DIST/natmods" | wc -l) artifact(s)"
+else
+  # A bundle demo without its artifact means the deployed site can't flash it.
+  if grep -q '"files": true' "$DIST/demos/demos.json" 2>/dev/null ||
+     grep -q '"files":true' "$DIST/demos/demos.json" 2>/dev/null; then
+    echo "   WARNING: bundle demos exist but no prebuilt artifacts were found"
+  fi
+fi
 
 # --- 4. bundle the JS -----------------------------------------------------------
 echo ">> bundling editor + app (esbuild)"
@@ -277,6 +332,8 @@ node_modules/.bin/esbuild src/app.js --bundle --format=esm --minify --target=es2
   --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/app.js"
 node_modules/.bin/esbuild src/sim-worker.js --bundle --format=esm --minify --target=es2020 \
   --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/sim-worker.js"
+node_modules/.bin/esbuild src/clang-worker.js --bundle --format=esm --minify --target=es2020 \
+  --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/clang-worker.js"
 
 # --- 4b. mpy-cross (wasm) --------------------------------------------------------
 # The npm package ships a CommonJS wrapper + Emscripten UMD glue; esbuild
@@ -303,6 +360,12 @@ cp "$MPY_SRC/build/mpy-cross-v6.wasm" "$DIST/mpy-cross/mpy-cross-v6.wasm"
 cp "$MPY_SRC/LICENSE" "$DIST/mpy-cross/LICENSE.txt"
 
 cp "$HERE/src/style.css" "$DIST/"
+# PWA shell: manifest + icons. Their relative start_url/scope ("../../")
+# resolve to the deploy target root from builds/<id>/manifest.json;
+# local flat dist isn't installable (dev only), which is fine.
+cp "$HERE/src/manifest.json" "$DIST/"
+mkdir -p "$DIST/icons"
+cp "$HERE/src/icons/"*.png "$DIST/icons/"
 # Version the page's own entry points too, for caches that ignore no-store
 # (and CDNs with long s-maxage — some hosts cache for a week).
 sed -e "s/src=\"app.js\"/src=\"app.js?b=$BUILD_ID\"/" \
@@ -329,6 +392,41 @@ with open(out, "w") as f:
         "mpycross_version": mpycross_version,
     }, f, indent=2)
     f.write("\n")
+EOF
+
+# --- 6. service worker (offline PWA) --------------------------------------------
+# Generated LAST so the precache manifest covers every file above. Local dist
+# is flat, so ASSET_PREFIX is empty; the deploy script re-injects
+# "builds/<BUILD_ID>/" when promoting sw.js to the target root (the sw source
+# keeps the list scope-relative either way).
+echo ">> service worker (offline precache manifest)"
+python3 - "$HERE/src/sw.js" "$DIST" "$BUILD_ID" <<'EOF'
+import json, os, sys
+
+src, dist, build_id = sys.argv[1:]
+assets = []
+for root, dirs, files in os.walk(dist):
+    dirs[:] = [d for d in dirs if not d.startswith(".")]
+    for name in files:
+        if name.startswith("."):
+            continue
+        rel = os.path.relpath(os.path.join(root, name), dist)
+        # Root entry points are cached separately (they change per deploy at
+        # a fixed URL); sw.js must never cache itself.
+        if rel in ("index.html", "build-info.json", "sw.js"):
+            continue
+        assets.append(rel.replace(os.sep, "/"))
+assets.sort()
+sw = open(src).read()
+sw = sw.replace("__BUILD_ID__", build_id)
+sw = sw.replace('"__ASSET_PREFIX__"', json.dumps(""))
+sw = sw.replace("__PRECACHE_MANIFEST__", json.dumps(assets, indent=0))
+with open(os.path.join(dist, "sw.js"), "w") as f:
+    f.write(sw)
+total = sum(
+    os.path.getsize(os.path.join(dist, a)) for a in assets
+)
+print(f"   {len(assets)} files precached ({total // (1024*1024)} MiB)")
 EOF
 
 echo ">> done: $DIST"

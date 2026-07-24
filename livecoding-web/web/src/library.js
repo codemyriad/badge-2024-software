@@ -20,6 +20,14 @@ import * as store from "./store.js";
 import * as previews from "./previews.js";
 import { makeZip } from "./zipfile.js";
 import { EEPROM_BUDGET, hashText, slimPython, utf8Length } from "./source.js";
+import {
+  MAIN_FILE,
+  parseBundle,
+  listFiles,
+  cModules,
+  badgePyFiles,
+  mainSource,
+} from "./files.js";
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -116,7 +124,14 @@ function parseHash(hash, manifest) {
   return null;
 }
 
-const slimKb = (src) => `${(utf8Length(slimPython(src)) / 1024).toFixed(1)} KB`;
+// Bundle-aware size caption: what the badge-bound Python would weigh.
+const slimKb = (src) => {
+  const total = badgePyFiles(parseBundle(src)).reduce(
+    (n, f) => n + utf8Length(slimPython(f.text)),
+    0
+  );
+  return `${(total / 1024).toFixed(1)} KB`;
+};
 
 // Card meta dates read like the design: "today", "yesterday", "3d ago",
 // then "May 20" (with the year once it isn't this one).
@@ -145,6 +160,7 @@ export async function initLibrary({
   onReverted,
   setEditable = () => {},
   badge = null, // the on-badge ops from badge.js (readApps/readApp/saveToBadge)
+  getNativeArtifacts = () => ({ needed: false, files: [] }),
 }) {
   const res = await fetch(`demos/demos.json?b=${BUILD}`);
   if (!res.ok) throw new Error(`${res.status} loading demos.json`);
@@ -156,6 +172,7 @@ export async function initLibrary({
     dirty: false,
     manifest,
   };
+  const nativeArtifacts = getNativeArtifacts;
 
   // Source pulled from (or last written to) the badge this session, keyed by app
   // name. switchTo()/resolveBaseline() read from here rather than re-hitting the
@@ -183,11 +200,14 @@ export async function initLibrary({
 
   // Demo sources, fetched once up front: cards need sizes, duplicate needs
   // code, switching becomes instant, and the preview pre-generator needs
-  // something to run. ~50 KB total, same-origin, cached.
+  // something to run. ~50 KB total, same-origin, cached. Multi-file demos
+  // (entry.files) ship a canonical bundle JSON instead of a bare .py — kept
+  // as TEXT: bundle strings are compared byte-wise for dirty tracking.
+  const demoUrl = (d) => `demos/${d.id}.${d.files ? "json" : "py"}?b=${BUILD}`;
   const srcCache = new Map();
   const prefetchDone = Promise.allSettled(
     manifest.map((d) =>
-      fetch(`demos/${d.id}.py?b=${BUILD}`)
+      fetch(demoUrl(d))
         .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`${r.status}`))))
         .then((text) => srcCache.set(d.id, text))
     )
@@ -310,15 +330,31 @@ export async function initLibrary({
   }
 
   function updateSize(src) {
-    const slim = utf8Length(slimPython(src));
-    sizeBadge.textContent = `${(slim / 1024).toFixed(1)} KB`;
+    // src is a project bundle. What lands on a badge is the slimmed Python
+    // that belongs there (app.py + real modules, not C-module fallbacks) —
+    // compiled .mpy artifacts are added by the build step and counted at
+    // flash time, once their real size is known.
+    const files = parseBundle(src);
+    const pyFiles = badgePyFiles(files);
+    const slim = pyFiles.reduce(
+      (total, f) => total + utf8Length(slimPython(f.text)),
+      0
+    );
+    const nativeCount = cModules(files).length;
+    sizeBadge.textContent =
+      `${(slim / 1024).toFixed(1)} KB` +
+      (nativeCount ? ` +${nativeCount}C` : "");
     const over = slim > EEPROM_BUDGET;
     const warn = !over && slim > EEPROM_BUDGET * 0.85;
     sizeBadge.classList.toggle("over", over);
     sizeBadge.classList.toggle("warn", warn);
     sizeBadge.title =
-      `${slim} bytes after comments are stripped (as flashed to a hexpansion` +
-      ` EEPROM; ~${EEPROM_BUDGET} fit). Raw: ${utf8Length(src)} bytes.` +
+      `${slim} bytes of Python after comments are stripped (as flashed to a` +
+      ` hexpansion EEPROM; ~${EEPROM_BUDGET} fit).` +
+      (nativeCount
+        ? ` Plus ${nativeCount} C module${nativeCount === 1 ? "" : "s"},` +
+          ` compiled size counted at flash time.`
+        : "") +
       (over ? " TOO BIG to flash — trim it." : "");
   }
 
@@ -501,7 +537,7 @@ export async function initLibrary({
   // --- card quick actions ---------------------------------------------------------
   function baselineOf(ref) {
     if (ref.kind === "demo") return srcCache.get(ref.id) ?? null;
-    if (ref.kind === "snippet") return store.getSnippet(ref.id)?.code ?? null;
+    if (ref.kind === "snippet") return store.snippetBundle(store.getSnippet(ref.id));
     return null;
   }
 
@@ -567,7 +603,8 @@ export async function initLibrary({
     switch (ref.kind) {
       case "demo": {
         if (srcCache.has(ref.id)) return srcCache.get(ref.id);
-        const r = await fetch(`demos/${ref.id}.py?b=${BUILD}`);
+        const entry = manifest.find((d) => d.id === ref.id);
+        const r = await fetch(demoUrl(entry || { id: ref.id }));
         if (!r.ok) throw new Error(`${r.status} loading demo ${ref.id}`);
         const text = await r.text();
         srcCache.set(ref.id, text);
@@ -576,7 +613,7 @@ export async function initLibrary({
       case "snippet": {
         const snip = store.getSnippet(ref.id);
         if (!snip) throw new Error("snippet not found");
-        return snip.code;
+        return store.snippetBundle(snip);
       }
       case "badge": {
         const c = badgeCache.get(ref.name);
@@ -939,10 +976,21 @@ export async function initLibrary({
     if (badgeSavePending) return;
     const name = state.ref.name;
     const code = getCode();
+    const projectFiles = parseBundle(code);
+    const native = nativeArtifacts();
+    if (native.needed && !native.files) {
+      // Writing just the Python would leave the app importing a module that
+      // isn't there. The build bar under the file tabs owns compilation.
+      toast("build the C modules first — press “build for badge” under the file tabs");
+      return;
+    }
     badgeSavePending = true;
     updateToolbar();
     try {
-      await badge.saveToBadge(name, code);
+      await badge.saveToBadge(name, [
+        ...badgePyFiles(projectFiles).map(({ name: path, text }) => ({ path, text })),
+        ...(native.files || []).map((f) => ({ path: f.path, bytes: f.bytes })),
+      ]);
     } catch {
       return; // cancelled, or the dialog is showing the error
     } finally {
@@ -1001,7 +1049,22 @@ export async function initLibrary({
 
   menuDownload.addEventListener("click", () => {
     closeMenu();
-    download(`${slug(currentName())}.py`, getCode());
+    const files = parseBundle(getCode());
+    const names = listFiles(files);
+    if (names.length === 1) {
+      download(`${slug(currentName())}.py`, mainSource(files));
+      return;
+    }
+    // Multi-file project: a zip holding the real file tree (app.py,
+    // native/*.c, fallbacks) — the downloadable "project source". Compiled
+    // .mpy artifacts ride along when built (ready to mpremote-copy), and are
+    // trivially regenerated from the C sources next to them.
+    const zipped = names.map((name) => ({ name, text: files[name] }));
+    const native = nativeArtifacts();
+    for (const f of native.files || []) {
+      zipped.push({ name: f.fname, bytes: f.bytes });
+    }
+    download(`${slug(currentName())}.zip`, makeZip(zipped));
   });
 
   menuFork.addEventListener("click", () => {
@@ -1022,14 +1085,23 @@ export async function initLibrary({
     const snippets = store.listSnippets();
     if (!snippets.length) return toast("no snippets to back up yet");
     const used = new Set();
-    const files = snippets.map((s) => {
+    const files = [];
+    for (const s of snippets) {
       const base = slug(s.name);
       let name = `${base}.py`;
       for (let n = 2; used.has(name); n++) name = `${base}-${n}.py`;
       used.add(name);
-      return { name, text: s.code, at: s.updatedAt || s.createdAt };
-    });
+      const at = s.updatedAt || s.createdAt;
+      files.push({ name, text: s.code, at });
+      // Multi-file projects: extra files under a folder named like the .py,
+      // so a backup opens as a sensible tree anywhere. snippets.json is what
+      // makes reimport lossless either way.
+      for (const [extra, text] of Object.entries(s.files || {})) {
+        files.push({ name: `${name.replace(/\.py$/, "")}/${extra}`, text, at });
+      }
+    }
     files.push({ name: "snippets.json", text: store.exportAll() });
+    // (snippets.json is what "restore from a backup…" reads back.)
     download(
       `tildagon-snippets-${new Date().toISOString().slice(0, 10)}.zip`,
       makeZip(files)
@@ -1037,6 +1109,33 @@ export async function initLibrary({
     toast(`backed up ${snippets.length} snippet${snippets.length === 1 ? "" : "s"}`);
   });
 
+
+  // Restore = pick the snippets.json out of a backup zip (or the zip's
+  // sibling file) and merge it: existing ids are never overwritten, name
+  // collisions get a suffix. C-module projects come back files and all.
+  $("#menu-import")?.addEventListener("click", () => {
+    closeMenu();
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = ".json,application/json";
+    picker.addEventListener("change", async () => {
+      const file = picker.files?.[0];
+      if (!file) return;
+      try {
+        const { added, skipped } = store.importAll(await file.text());
+        buildMineCards();
+        toast(
+          added
+            ? `restored ${added} program${added === 1 ? "" : "s"}` +
+              (skipped ? ` (${skipped} already here)` : "")
+            : "nothing new in that backup"
+        );
+      } catch (err) {
+        toast(String(err?.message || err));
+      }
+    });
+    picker.click();
+  });
 
   // --- wiring ------------------------------------------------------------------
   saveBtn.addEventListener("click", save);

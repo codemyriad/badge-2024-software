@@ -1,8 +1,14 @@
 // store.js — where snippets live. Pure data, no DOM.
 //
 // Everything persists in localStorage:
-//   tlp.snippets.v1   [{id, name, code, basedOn, createdAt, updatedAt}, ...]
-//   tlp.drafts.v1     {refKey: {code, at}, ...}   unsaved buffers, autosaved
+//   tlp.snippets.v1   [{id, name, code, files?, basedOn, createdAt, updatedAt}, ...]
+//   tlp.drafts.v1     {refKey: {code, files?, at}, ...}  unsaved buffers, autosaved
+//
+// Multi-file projects: `code` is always app.py (so editor versions that
+// predate multi-file support still open the entry point), and `files` holds
+// the OTHER project files as {name: text}. Snippet/draft payloads cross this
+// module's API as bundle strings (see files.js) — the split into code+files
+// happens here, so storage stays legible and legacy-safe.
 //
 // Drafts exist so the editor NEVER loses work: every edit lands immediately
 // here, keyed by what was being edited ("demo:tixy", "snip:<id>", "new").
@@ -11,6 +17,34 @@
 // Legacy share links (#gz/<data>) hold a program in the URL as deflate-raw +
 // base64url. The editor still decodes existing links, but no longer carries an
 // unused link-generation path.
+
+import { MAIN_FILE, makeBundle, parseBundle } from "./files.js";
+
+// {code, files?} (storage shape) -> bundle string.
+function bundleOfRecord(record) {
+  const files = { [MAIN_FILE]: record.code };
+  if (record.files && typeof record.files === "object" && !Array.isArray(record.files)) {
+    for (const [name, text] of Object.entries(record.files)) {
+      if (name !== MAIN_FILE && typeof text === "string") files[name] = text;
+    }
+  }
+  return makeBundle(files);
+}
+
+// bundle string -> {code, files?} (storage shape; files omitted when empty).
+function recordOfBundle(bundle) {
+  const files = parseBundle(bundle);
+  const extra = {};
+  let count = 0;
+  for (const [name, text] of Object.entries(files)) {
+    if (name === MAIN_FILE) continue;
+    extra[name] = text;
+    count++;
+  }
+  const record = { code: files[MAIN_FILE] ?? "" };
+  if (count) record.files = extra;
+  return record;
+}
 
 const SNIPPETS_KEY = "tlp.snippets.v1";
 const DRAFTS_KEY = "tlp.drafts.v1";
@@ -90,6 +124,12 @@ export function getSnippet(id) {
   return listSnippets().find((s) => s.id === id) || null;
 }
 
+// The full project of a snippet as a bundle string (see files.js). Callers
+// that only want the entry point keep reading .code directly.
+export function snippetBundle(snippet) {
+  return snippet ? bundleOfRecord(snippet) : null;
+}
+
 function newId() {
   // 122 bits of randomness so a bulk import minting many ids in one tick can't
   // collide (a Date.now()+small-random scheme would, silently sharing ids).
@@ -101,20 +141,25 @@ function newId() {
   );
 }
 
-// Create (no id) or update (existing id). Returns the stored snippet.
+// Create (no id) or update (existing id). `code` accepts a bundle string
+// (multi-file projects split into code+files for storage). Returns the
+// stored snippet.
 export function saveSnippet({ id, name, code, basedOn }) {
   const all = listSnippets();
   const now = Date.now();
+  const record = recordOfBundle(code);
   let snip = id ? all.find((s) => s.id === id) : null;
   if (snip) {
     snip.name = name;
-    snip.code = code;
+    snip.code = record.code;
+    if (record.files) snip.files = record.files;
+    else delete snip.files;
     snip.updatedAt = now;
   } else {
     snip = {
       id: newId(),
       name,
-      code,
+      ...record,
       basedOn: basedOn || null,
       createdAt: now,
       updatedAt: now,
@@ -145,7 +190,7 @@ export function getDraft(refKey) {
   const drafts = readJson(DRAFTS_KEY, {});
   if (!drafts || typeof drafts !== "object" || Array.isArray(drafts)) return null;
   const draft = drafts[refKey];
-  return draft && typeof draft.code === "string" ? draft.code : null;
+  return draft && typeof draft.code === "string" ? bundleOfRecord(draft) : null;
 }
 
 export function setDraft(refKey, code) {
@@ -153,7 +198,7 @@ export function setDraft(refKey, code) {
   const drafts = stored && typeof stored === "object" && !Array.isArray(stored)
     ? stored
     : {};
-  drafts[refKey] = { code, at: Date.now() };
+  drafts[refKey] = { ...recordOfBundle(code), at: Date.now() };
   const keys = Object.keys(drafts);
   if (keys.length > MAX_DRAFTS) {
     keys
@@ -178,11 +223,64 @@ export function clearDraft(refKey) {
 // --- backup / restore ---------------------------------------------------------
 
 export function exportAll() {
+  // version 2: snippets may carry a `files` map ({name: text}) with the
+  // project files beyond app.py. Version-1 importers that ignore it lose only
+  // those extra files, never the entry point.
   return JSON.stringify(
-    { format: "tildagon-playground-snippets", version: 1, exportedAt: new Date().toISOString(), snippets: listSnippets() },
+    { format: "tildagon-playground-snippets", version: 2, exportedAt: new Date().toISOString(), snippets: listSnippets() },
     null,
     1
   );
+}
+
+// Restore snippets from an exportAll() backup (v1 or v2). Existing ids win —
+// a restore never silently overwrites newer local work; colliding names get
+// the usual " 2" suffix. Returns {added, skipped}.
+export function importAll(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("not a snippets backup (invalid JSON)");
+  }
+  if (parsed?.format !== "tildagon-playground-snippets" || !Array.isArray(parsed.snippets)) {
+    throw new Error("not a snippets backup (unexpected format)");
+  }
+  const existing = listSnippets();
+  const byId = new Set(existing.map((s) => s.id));
+  let added = 0;
+  let skipped = 0;
+  for (const s of parsed.snippets) {
+    if (!s || typeof s.id !== "string" || typeof s.name !== "string" || typeof s.code !== "string") {
+      skipped++;
+      continue;
+    }
+    if (byId.has(s.id)) {
+      skipped++;
+      continue;
+    }
+    const record = { code: s.code };
+    if (s.files && typeof s.files === "object" && !Array.isArray(s.files)) {
+      const files = {};
+      for (const [name, body] of Object.entries(s.files)) {
+        if (typeof body === "string") files[name] = body;
+      }
+      if (Object.keys(files).length) record.files = files;
+    }
+    const all = listSnippets();
+    all.push({
+      id: s.id,
+      name: uniqueName(s.name),
+      ...record,
+      basedOn: typeof s.basedOn === "string" ? s.basedOn : null,
+      createdAt: Number(s.createdAt) || Date.now(),
+      updatedAt: Number(s.updatedAt) || Date.now(),
+    });
+    writeJson(SNIPPETS_KEY, all);
+    byId.add(s.id);
+    added++;
+  }
+  return { added, skipped };
 }
 
 // --- share links ----------------------------------------------------------------
