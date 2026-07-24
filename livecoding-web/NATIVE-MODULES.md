@@ -70,16 +70,48 @@ passes the full QEMU battery (14/14, including a rodata/BSS-heavy
 module), the browser-built artifact is byte-identical to the
 QEMU-validated one, and the toolchain manifest's `runtimeValidated` flag
 is the server-side kill switch that keeps the browser compiler dark if a
-codegen issue ever surfaces again. The wasm32 backend rides along to
-enable a future *true C preview* (compiling the user's C against a
-dynruntime→CPython shim into a Pyodide-loadable module) so the simulator
-fallback becomes optional rather than necessary.
+codegen issue ever surfaces again.
 
-Until clang.wasm lands, the deployed site ships **prebuilt artifacts** for
-the bundled demo projects (compiled at site-build time, content-addressed
-under `natmods/<key>.json`), so the end-to-end flow — open demo, flash,
-run native code on a badge — works from the CDN with zero compile
+The deployed site also ships **prebuilt artifacts** for the bundled demo
+projects (compiled at site-build time, content-addressed under
+`natmods/<key>.json`), so the end-to-end flow — open demo, flash, run
+native code on a badge — works from the CDN with zero compile
 infrastructure.
+
+## The preview runs the real C (no twin)
+
+The live preview runs the **same** `native/<mod>.c` the badge does — there
+is no hand-written Python stand-in to keep in sync. The badge preview runs
+under Pyodide (CPython-in-WASM), which can't execute Xtensa code, so the
+editor compiles the module to a *different* target: a WebAssembly CPython
+extension, built against a shim (`native-build/browser-preview/`) that
+reimplements `py/dynruntime.h` on the CPython C API. `import <mod>` in the
+sim then loads the user's real, compiled C.
+
+Fidelity is not approximate. A natmod can only touch the `dynruntime.h`
+surface, routed through `mp_fun_table`; the shim implements that surface,
+and on **wasm32 `mp_int_t` is 32-bit — identical to the ESP32** — so
+integer overflow and every int/float/str/bytes/buffer/exception behaviour
+match hardware by construction. The only things the shim can't reproduce
+(defining new MicroPython object *types*, raw tagged-pointer / `mp_obj_base_t`
+poking) are outside the supported API; the editor rejects modules that use
+them. Both host feasibility spikes confirmed this end to end — the shim
+path (22/22 proofs) and, as the documented future option, real
+MicroPython-in-wasm loading a recompiled natmod against the genuine
+runtime (perfect fidelity, but a weeks-long re-host of the whole simulator
+with an open ASYNCIFY question).
+
+Pipeline (`web/src/preview-build.js` + `preview-worker.js`): clang.wasm
+(wasm32) compiles the module + shim runtime + a generated PyInit glue;
+wasm-ld.wasm links a Pyodide side module (imports CPython symbols
+dynamically, exports only `PyInit_<mod>`); the sim worker writes the `.so`
+into Pyodide's FS via `install_native_module` and `import` picks it up.
+Content-addressed per module (`previews/<key>.json` prebuilt for demos);
+served from the immutable `/toolchains/mpy-preview-v1/` bundle behind the
+same `runtimeValidated` kill switch. The swap gates on the preview compile:
+while compiling the preview is "pending", a compile error pins to the C
+line and the last good app stays on screen, and modules are re-injected on
+every worker respawn.
 
 ## Data flow
 
@@ -99,14 +131,16 @@ editor project (files map, web/src/files.js)
     └─ project .zip download  sources + built artifacts
 ```
 
-The simulator never sees artifacts: `boot.py` writes `<mod>.py` fallbacks
-into `/live` (or an explanatory ImportError stub) and purges `/live`
-modules from `sys.modules` on every swap so edits re-import.
+The simulator runs the C directly (see "The preview runs the real C"
+above): the compiled `.so` is injected into Pyodide via
+`install_native_module` and purged with the other `/live*` modules on each
+swap so edits re-import. The Xtensa `.mpy` artifacts above are for the
+badge only.
 
-`.py`-shadows-`.mpy` is why fallbacks stay off the badge: MicroPython's
-importer tries `foo.py` before `foo.mpy` (`py/builtinimport.c`,
-`stat_file_py_or_mpy`), so installing both would silently run the slow
-copy.
+A `.py` module may not share a C module's name — on the badge `foo.py`
+would shadow `foo.mpy` (`py/builtinimport.c`, `stat_file_py_or_mpy` tries
+`.py` first), and in the preview both would claim `import foo`. The editor
+rejects the collision (`files.moduleNameConflicts`).
 
 ## Testing
 
