@@ -106,6 +106,7 @@ def install_native_module(name, so_bytes):
     with open(native_so_path(name), "wb") as f:
         f.write(data)
     sys.modules.pop(name, None)
+    importlib.invalidate_caches()  # so the next import sees the fresh .so
 
 
 # --- multi-file bundles -------------------------------------------------------
@@ -173,6 +174,11 @@ def _sync_live_files(files):
             except OSError:
                 pass
             sys.modules.pop(mod, None)
+    # The import machinery caches each directory's listing; without this a
+    # module just written here (e.g. re-added after being removed) can fail to
+    # import with ModuleNotFoundError because the finder still sees the old
+    # contents. Re-stat on the next import.
+    importlib.invalidate_caches()
 
 
 def _purge_live_modules():
