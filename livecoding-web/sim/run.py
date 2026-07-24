@@ -37,7 +37,7 @@ SCRIPTS = {
     "matrixrain":   [(70, "RIGHT")],
     "plasma":  [(50, "RIGHT"), (100, "RIGHT")],
     "ledring":   [(60, "RIGHT")],
-    "pipes": [(80, "CONFIRM")],
+    "pipes": [(30, "RIGHT"), (60, "UP"), (88, "CONFIRM")],
     "cellular": [(40, "CONFIRM"), (90, "RIGHT")],
     "ribbons": [(60, "RIGHT")],
     "metaballs": [(50, "RIGHT")],

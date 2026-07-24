@@ -32,9 +32,9 @@ reads the source. Where one builds on prior art its header says so
 <td align="center"><img src="qix/qix.gif" width="200"><br><b>3 · <code>qix</code></b> — Qix tracer ⬤<br><sub>bouncing points, fading trail</sub><br><sub>LEFT/RIGHT palette · CONFIRM point count</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Qix">Qix (1981)</a></sub></td>
 </tr>
 <tr>
-<td align="center"><img src="starfield/starfield.gif" width="200"><br><b>4 · <code>starfield</code></b> — Tilt-steered starfield ⬤<br><sub>tilt steers the drift</sub><br><sub>tilt (WASD in sim) · UP/DOWN warp</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Demo_effect">demo effect</a></sub></td>
-<td align="center"><img src="tunnel/tunnel.gif" width="200"><br><b>5 · <code>tunnel</code></b> — Polar tunnel<br><sub>concentric rings breathe</sub><br><sub>RIGHT colour scheme</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Demo_effect">demo effect</a></sub></td>
-<td align="center"><img src="kaleidoscope/kaleidoscope.gif" width="200"><br><b>6 · <code>kaleidoscope</code></b> — Pocket kaleidoscope<br><sub>one wedge stamped N-fold</sub><br><sub>LEFT/RIGHT symmetry · CONFIRM reroll</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Kaleidoscope">kaleidoscope</a></sub></td>
+<td align="center"><img src="starfield/starfield.gif" width="200"><br><b>4 · <code>starfield</code></b> — Tilt-steered starfield ⬤<br><sub>tilt steers the drift</sub><br><sub>tilt (WASD in sim) · UP/DOWN warp</sub><br><sub>maths: <a href="https://en.wikipedia.org/wiki/3D_projection#Perspective_projection">perspective projection</a></sub></td>
+<td align="center"><img src="tunnel/tunnel.gif" width="200"><br><b>5 · <code>tunnel</code></b> — Polar tunnel<br><sub>concentric rings breathe</sub><br><sub>RIGHT colour scheme</sub><br><sub>maths: <a href="https://en.wikipedia.org/wiki/Parallax">parallax</a></sub></td>
+<td align="center"><img src="kaleidoscope/kaleidoscope.gif" width="200"><br><b>6 · <code>kaleidoscope</code></b> — Pocket kaleidoscope ⬤<br><sub>one wedge stamped N-fold</sub><br><sub>LEFT/RIGHT symmetry · CONFIRM reroll</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Kaleidoscope">kaleidoscope</a></sub></td>
 </tr>
 <tr>
 <td align="center"><img src="hopalong/hopalong.gif" width="200"><br><b>7 · <code>hopalong</code></b> — Hopalong attractor<br><sub>strange-attractor cloud</sub><br><sub>LEFT/RIGHT preset</sub><br><sub>after <a href="https://en.wikibooks.org/wiki/Fractals/Hopalong">Hopalong attractor</a></sub></td>
@@ -43,7 +43,7 @@ reads the source. Where one builds on prior art its header says so
 </tr>
 <tr>
 <td align="center"><img src="ledring/ledring.gif" width="200"><br><b>10 · <code>ledring</code></b> — Two rings, one clock ⬤<br><sub>screen + ring LEDs share one phase</sub><br><sub>LEFT/RIGHT pattern</sub></td>
-<td align="center"><img src="pipes/pipes.gif" width="200"><br><b>11 · <code>pipes</code></b> — Growing pipes<br><sub>orthogonal pipe runs on a grid</sub><br><sub>CONFIRM clear</sub><br><sub>after <a href="https://devblogs.microsoft.com/oldnewthing/20240611-00/?p=109881">3D Pipes</a></sub></td>
+<td align="center"><img src="pipes/pipes.gif" width="200"><br><b>11 · <code>pipes</code></b> — Growing pipes ⬤<br><sub>orthogonal pipe runs on a grid</sub><br><sub>LEFT/RIGHT palette · UP/DOWN speed · CONFIRM clear</sub><br><sub>after <a href="https://devblogs.microsoft.com/oldnewthing/20240611-00/?p=109881">3D Pipes</a></sub></td>
 <td align="center"><img src="cellular/cellular.gif" width="200"><br><b>12 · <code>cellular</code></b> — Cellular playground<br><sub>Life / Brian's Brain / cyclic</sub><br><sub>LEFT/RIGHT rule · CONFIRM reseed</sub><br><sub>after <a href="https://en.wikipedia.org/wiki/Conway%27s_Game_of_Life">Game of Life</a></sub></td>
 </tr>
 <tr>

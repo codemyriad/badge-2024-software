@@ -10,7 +10,8 @@
 #   rings take the full drift while large, nearby rings barely move. Your brain
 #   sees a tunnel.
 #
-# See also:  classic demoscene effects -- https://en.wikipedia.org/wiki/Demo_effect
+# See also:  near and far things shifting by different amounts is the depth
+#            cue this code fakes -- https://en.wikipedia.org/wiki/Parallax
 #
 # BUTTONS   LEFT/RIGHT previous/next colour scheme - CANCEL exits
 import app

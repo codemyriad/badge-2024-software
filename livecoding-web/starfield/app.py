@@ -2,14 +2,19 @@
 # steers their drift; the LED ring points the way you lean.
 #
 # HOW IT WORKS
-#   A star is only three numbers: x, y and a depth z that runs from 1 (far
-#   away) towards 0 (right under your nose). The entire 3D trick is one divide:
-#   screen position = x / z. SPREAD scatters distant stars around the centre. As
-#   z shrinks, they fan out, grow brighter and finally whoosh past before
-#   reappearing at the back. ACCEL can add a last-second lunge. Tilting the badge
-#   nudges the whole field sideways, letting you bank through the stars.
+#   A star is three numbers: x, y and a depth z running from 1 (far away)
+#   towards 0 (right under your nose). Perspective follows an everyday rule:
+#   whatever is twice as far away looks half as big, and sits half as far
+#   from the centre of your view. draw() applies that rule by dividing x and
+#   y by the depth z. While z is large a star huddles near the middle; as z
+#   shrinks each frame, the same divide lands it further and further out --
+#   growing and brightening on the way (GROW) -- until it whooshes past the
+#   glass and restarts at the back. SPREAD sets how widely new stars scatter,
+#   ACCEL adds a last-second lunge, and tilting the badge drags the whole
+#   field sideways so you can bank through the stars.
 #
-# See also:  classic demoscene effects -- https://en.wikipedia.org/wiki/Demo_effect
+# See also:  why dividing by distance is exactly perspective (the geometry) --
+#            https://en.wikipedia.org/wiki/3D_projection#Perspective_projection
 #
 # BUTTONS   tilt steers (W/A/S/D in the sim) - DOWN/UP slower/faster - CANCEL exits
 import app
@@ -132,7 +137,9 @@ class Starfield(app.App):
         ctx.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
         for star in self.stars:
             z = star[2]
-            px = star[0] / z * FOV      # The one-divide perspective trick.
+            # The header's perspective rule: divide the sideways offsets by
+            # distance. FOV is the zoom -- pixels per unit of offset at z = 1.
+            px = star[0] / z * FOV
             py = star[1] / z * FOV
             if px * px + py * py > 118.0 * 118.0:   # Outside the round glass.
                 continue
