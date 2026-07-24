@@ -18,11 +18,10 @@
 //                         link a Pyodide side module, entirely client-side
 
 import { cModules } from "./files.js";
-
-// Bump to invalidate every preview artifact. Pins: shim ABI, CPython/Pyodide
-// ABI, emscripten, clang/lld. Independent of the badge toolchain id.
-export const PREVIEW_TOOLCHAIN_ID =
-  "shim-v1+cpython-3.14.2+emscripten-5.0.3+clang-esp-19.1.2";
+// Single source of the toolchain-pin string (bump it there to invalidate
+// every preview artifact); re-exported so callers can import it from here.
+import { PREVIEW_TOOLCHAIN_ID } from "./preview-compile-core.js";
+export { PREVIEW_TOOLCHAIN_ID };
 
 const BUILD = typeof __BUILD_ID__ === "string" ? __BUILD_ID__ : "dev";
 
@@ -56,6 +55,18 @@ async function moduleKey(mod) {
   const text = canonicalJson({ module: mod, toolchain: PREVIEW_TOOLCHAIN_ID });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// A project's C modules paired with their content-address keys. The
+// build-time prebuild (native-build/browser-preview/prebuild_previews.mjs)
+// imports this so a shipped previews/<key>.json is looked up under the exact
+// same key the browser computes here — no drift.
+export async function previewModuleKeys(files) {
+  const request = previewRequest(files);
+  if (!request) return [];
+  return Promise.all(
+    request.modules.map(async (mod) => ({ mod, key: await moduleKey(mod) }))
+  );
 }
 
 // --- artifact validity ----------------------------------------------------------
@@ -185,13 +196,9 @@ function compileInWorker(modules, onStatus) {
 //       | { status: "unavailable", reason }
 //       | null (no C modules).
 export async function buildPreview(files, { onStatus = () => {} } = {}) {
-  const request = previewRequest(files);
-  if (!request) return null;
-
   // Resolve each module independently (cache/prebuilt), collect the misses.
-  const keyed = await Promise.all(
-    request.modules.map(async (m) => ({ mod: m, key: await moduleKey(m) }))
-  );
+  const keyed = await previewModuleKeys(files);
+  if (!keyed.length) return null;
   const modules = {};
   const misses = [];
   for (const { mod, key } of keyed) {

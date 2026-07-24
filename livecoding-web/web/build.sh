@@ -321,6 +321,17 @@ else
   fi
 fi
 
+# --- 3d. prebuilt PREVIEW modules (demo C modules → wasm side modules) --------------
+# So opening a C demo runs its real C instantly, with no ~15 MB in-browser
+# toolchain download. Runs the exact browser preview pipeline (clang.wasm +
+# wasm-ld.wasm from the mpy-preview-v1 bundle) under Node, keyed identically to
+# the client (previews/<key>.json). Network-tolerant: warns + skips if the
+# toolchain can't be fetched (the demo then compiles in-browser at runtime).
+echo ">> prebuilt preview modules"
+mkdir -p "$DIST/previews"
+node "$NATIVE_BUILD_DIR/browser-preview/prebuild_previews.mjs" "$DEMOS_DIR" "$DIST" \
+  || { echo "   ERROR: preview prebuild failed"; exit 1; }
+
 # --- 4. bundle the JS -----------------------------------------------------------
 echo ">> bundling editor + app (esbuild)"
 cd "$HERE"
