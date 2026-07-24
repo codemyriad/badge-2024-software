@@ -38,14 +38,14 @@ assert.deepEqual(missing, [], "no dist file missing from the precache");
 
 // Key offline ingredients are actually in the list.
 for (const needle of ["app.js", "sim-worker.js", "clang-worker.js", "ctx.wasm",
-  "badge-tree.zip", "manifest.webmanifest", "icons/icon-192.png"]) {
+  "badge-tree.zip", "manifest.json", "icons/icon-192.png"]) {
   assert.ok(assets.includes(needle), `precache includes ${needle}`);
 }
 assert.ok(assets.some((a) => a.startsWith("pyodide/")), "pyodide precached");
 assert.ok(assets.some((a) => a.startsWith("demos/")), "demos precached");
 
 // Web app manifest: stable identity at the scope root, icons present.
-const webmanifest = JSON.parse(readFileSync(join(DIST, "manifest.webmanifest"), "utf8"));
+const webmanifest = JSON.parse(readFileSync(join(DIST, "manifest.json"), "utf8"));
 assert.equal(webmanifest.id, "../../");
 assert.equal(webmanifest.start_url, "../../");
 assert.equal(webmanifest.scope, "../../");

@@ -361,9 +361,9 @@ cp "$MPY_SRC/LICENSE" "$DIST/mpy-cross/LICENSE.txt"
 
 cp "$HERE/src/style.css" "$DIST/"
 # PWA shell: manifest + icons. Their relative start_url/scope ("../../")
-# resolve to the deploy target root from builds/<id>/manifest.webmanifest;
+# resolve to the deploy target root from builds/<id>/manifest.json;
 # local flat dist isn't installable (dev only), which is fine.
-cp "$HERE/src/manifest.webmanifest" "$DIST/"
+cp "$HERE/src/manifest.json" "$DIST/"
 mkdir -p "$DIST/icons"
 cp "$HERE/src/icons/"*.png "$DIST/icons/"
 # Version the page's own entry points too, for caches that ignore no-store
