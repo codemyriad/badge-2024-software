@@ -1,9 +1,11 @@
-# fastcode.py — simulator fallback for native/fastcode.c
+# fastcode.py — what the browser preview runs in place of native/fastcode.c
+# (a browser can't execute ESP32-S3 machine code; the badge gets the real
+# compiled fastcode.mpy, and this file never leaves the editor).
 #
-# The browser preview imports THIS file instead of the compiled fastcode.mpy
-# (browsers can't run ESP32-S3 machine code). Keep it behaviour-identical to
-# the C module. It is not installed on the badge — there the native .mpy is
-# the real thing (MicroPython would prefer .py over .mpy, shadowing it).
+# The editor checks automatically that this file and the C module export the
+# same names, and warns in the console when they drift. What the functions
+# *do* is not checked (yet) — if this file and the C disagree, the preview
+# shows something the badge won't. Editing one? Touch the other.
 
 
 def add(a, b):

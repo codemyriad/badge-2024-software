@@ -360,6 +360,12 @@ cp "$MPY_SRC/build/mpy-cross-v6.wasm" "$DIST/mpy-cross/mpy-cross-v6.wasm"
 cp "$MPY_SRC/LICENSE" "$DIST/mpy-cross/LICENSE.txt"
 
 cp "$HERE/src/style.css" "$DIST/"
+# PWA shell: manifest + icons. Their relative start_url/scope ("../../")
+# resolve to the deploy target root from builds/<id>/manifest.webmanifest;
+# local flat dist isn't installable (dev only), which is fine.
+cp "$HERE/src/manifest.webmanifest" "$DIST/"
+mkdir -p "$DIST/icons"
+cp "$HERE/src/icons/"*.png "$DIST/icons/"
 # Version the page's own entry points too, for caches that ignore no-store
 # (and CDNs with long s-maxage — some hosts cache for a week).
 sed -e "s/src=\"app.js\"/src=\"app.js?b=$BUILD_ID\"/" \
@@ -386,6 +392,41 @@ with open(out, "w") as f:
         "mpycross_version": mpycross_version,
     }, f, indent=2)
     f.write("\n")
+EOF
+
+# --- 6. service worker (offline PWA) --------------------------------------------
+# Generated LAST so the precache manifest covers every file above. Local dist
+# is flat, so ASSET_PREFIX is empty; the deploy script re-injects
+# "builds/<BUILD_ID>/" when promoting sw.js to the target root (the sw source
+# keeps the list scope-relative either way).
+echo ">> service worker (offline precache manifest)"
+python3 - "$HERE/src/sw.js" "$DIST" "$BUILD_ID" <<'EOF'
+import json, os, sys
+
+src, dist, build_id = sys.argv[1:]
+assets = []
+for root, dirs, files in os.walk(dist):
+    dirs[:] = [d for d in dirs if not d.startswith(".")]
+    for name in files:
+        if name.startswith("."):
+            continue
+        rel = os.path.relpath(os.path.join(root, name), dist)
+        # Root entry points are cached separately (they change per deploy at
+        # a fixed URL); sw.js must never cache itself.
+        if rel in ("index.html", "build-info.json", "sw.js"):
+            continue
+        assets.append(rel.replace(os.sep, "/"))
+assets.sort()
+sw = open(src).read()
+sw = sw.replace("__BUILD_ID__", build_id)
+sw = sw.replace('"__ASSET_PREFIX__"', json.dumps(""))
+sw = sw.replace("__PRECACHE_MANIFEST__", json.dumps(assets, indent=0))
+with open(os.path.join(dist, "sw.js"), "w") as f:
+    f.write(sw)
+total = sum(
+    os.path.getsize(os.path.join(dist, a)) for a in assets
+)
+print(f"   {len(assets)} files precached ({total // (1024*1024)} MiB)")
 EOF
 
 echo ">> done: $DIST"

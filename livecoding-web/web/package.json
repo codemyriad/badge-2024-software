@@ -7,7 +7,7 @@
   "scripts": {
     "build": "./build.sh",
     "deploy": "./deploy.sh",
-    "test:runtime": "node test-runtime.mjs",
+    "test:runtime": "node test-pwa.mjs && node test-runtime.mjs",
     "test": "node test-source.mjs && node test-files.mjs && node test-editor-core.mjs && node test-run-state.mjs && node test-serial-cleanup.mjs && node test-reboot.mjs"
   },
   "dependencies": {

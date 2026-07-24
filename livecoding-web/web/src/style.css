@@ -856,6 +856,32 @@ main {
   background: rgba(174, 203, 58, 0.1);
 }
 
+/* --- PWA update bar + offline controls -------------------------------------- */
+#update-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: #1d241d;
+  border: 1px solid rgba(174, 203, 58, 0.45);
+  color: #e8f0d8;
+  font-size: 13px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+#update-bar[hidden] { display: none; }
+.info-inline-btn {
+  margin-top: 6px;
+  margin-right: 8px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
 /* A stale/unavailable preview tints the whole editor pane so it's visible in
    peripheral vision, not just in the status bar the eye may not be on. */
 #editor-pane.stale {

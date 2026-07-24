@@ -163,6 +163,54 @@ def _purge_live_modules():
             del sys.modules[name]
 
 
+import re as _re
+
+_C_EXPORT_RE = _re.compile(r"mp_store_global\(\s*MP_QSTR_([A-Za-z0-9_]+)")
+
+
+def _check_fallback_parity(files):
+    """The preview runs <mod>.py while the badge runs the compiled C, so the
+    two can drift apart silently. The editor owns the part of that risk a
+    machine can check: compare the names the C module exports against what
+    the fallback actually defines, and call out both directions of drift.
+    (Behavioural equality still needs the C executed — that's what the
+    wasm32 backend in the toolchain is reserved for.) Returns the warning
+    strings; they are also printed so they land in the console panel."""
+    warnings = []
+    for name, text in files.items():
+        m = _re.match(r"native/([A-Za-z0-9_]+)\.c$", name)
+        if not m:
+            continue
+        mod_name = m.group(1)
+        if mod_name + ".py" not in files:
+            continue  # no fallback: the ImportError stub already explains
+        c_exports = set(_C_EXPORT_RE.findall(text))
+        if not c_exports:
+            continue
+        try:
+            module = __import__(mod_name)
+        except Exception:
+            continue  # a broken fallback surfaces through the app's own import
+        py_names = {n for n in dir(module) if not n.startswith("_")}
+        missing = sorted(c_exports - py_names)
+        extra = sorted(py_names - c_exports)
+        if missing:
+            warnings.append(
+                f"[fallback] {mod_name}.py is missing {', '.join(missing)} "
+                f"(exported by native/{mod_name}.c): the badge will have "
+                f"{'them' if len(missing) > 1 else 'it'} - this preview won't"
+            )
+        if extra:
+            warnings.append(
+                f"[fallback] {mod_name}.py defines {', '.join(extra)} that "
+                f"native/{mod_name}.c doesn't export: works in this preview, "
+                f"AttributeError on the badge"
+            )
+    for warning in warnings:
+        print(warning, file=sys.stderr)
+    return warnings
+
+
 def _instance_generation(instance):
     """Return an instance's live generation without invoking user hooks."""
     if instance is _MISSING or _APP_INSTANCE_DICT is None:
@@ -365,6 +413,7 @@ _state = {
     "app": None,
     "src": None,  # the accepted project bundle (see _parse_bundle)
     "files": set(),  # project file names of the bundle being run/probed
+    "parity_warnings": [],  # fallback-vs-C surface drift (see _check_fallback_parity)
     "task": None,
     "input_task": None,
 }
@@ -629,6 +678,9 @@ def swap_app(src, carry=True, generation=None):
         eventbus.emit(event)
     _state["app"] = new
     _state["src"] = src
+    # C-module fallbacks: warn (console + _state, for the page/tests) when
+    # the .py fallback's surface drifts from what the C module exports.
+    _state["parity_warnings"] = _check_fallback_parity(files)
     if "leds" not in src:
         _clear_leds()  # incoming app never drives the ring: don't inherit glow
     return True

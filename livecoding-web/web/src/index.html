@@ -7,6 +7,9 @@
 <meta name="description" content="A live code editor for the EMF Tildagon badge: write MicroPython and the badge redraws as you type, on the real firmware scheduler and ctx renderer running in your browser. Save snippets and flash them to a hexpansion. Ships sixteen demos as starting points — one with a C native module. Write part of your app in C, compiled in the browser for the ESP32-S3.">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⬡</text></svg>">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="theme-color" content="#101010">
 </head>
 <body>
 
@@ -187,6 +190,13 @@
         It compiles to a native module the badge loads without any firmware
         reflash; the preview runs a Python fallback.
         <a href="c-modules.md" target="_blank" rel="noreferrer">How C modules work</a>.</div></div>
+    <div class="info-row"><span class="info-glyph">⬇</span>
+      <div><b>Works offline</b> — the whole editor is cached after your first
+        visit (installable as an app from the browser menu). New versions
+        announce themselves with a reload bar.
+        <span id="pwa-status" class="dim"></span><br>
+        <button id="btn-cache-toolchain" class="tbtn info-inline-btn">cache the C compiler for offline (~15 MB)</button>
+        <button id="btn-check-update" class="tbtn info-inline-btn">check for updates</button></div></div>
   </div>
   <div class="info-foot">
     Unmodified <a href="https://github.com/emfcamp/badge-2024-software">EMF Tildagon firmware</a>
@@ -196,6 +206,11 @@
     in the spirit of <a href="https://worrydream.com/LearnableProgramming/">Learnable Programming</a>.
   </div>
 </dialog>
+
+<div id="update-bar" role="status" hidden>
+  <span>A new version of the editor is ready.</span>
+  <button id="btn-update-reload" class="tbtn">reload</button>
+</div>
 
 <dialog id="flash-dialog" aria-label="Flash to a hexpansion"></dialog>
 <dialog id="badge-dialog" aria-label="Badge apps"></dialog>

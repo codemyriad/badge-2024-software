@@ -27,6 +27,7 @@ import {
 } from "./files.js";
 import { buildProject, artifactFiles } from "./build.js";
 import { initSensors } from "./sensors.js";
+import { initPwa } from "./pwa.js";
 import { initLibrary } from "./library.js";
 import { initFlash } from "./flash.js";
 import { initBadge } from "./badge.js";
@@ -1338,6 +1339,62 @@ function bindSensors() {
 }
 
 // ---------------------------------------------------------------------------
+// PWA: offline caching status + the update / cache-compiler controls
+// ---------------------------------------------------------------------------
+function bindPwa() {
+  const pwa = initPwa({});
+  const status = $("#pwa-status");
+  const cacheBtn = $("#btn-cache-toolchain");
+  const updateBtn = $("#btn-check-update");
+  if (!pwa.supported) {
+    if (status) status.textContent = "(this browser has no service worker — online only)";
+    cacheBtn?.setAttribute("disabled", "");
+    updateBtn?.setAttribute("disabled", "");
+    return;
+  }
+
+  const paintToolchain = async () => {
+    if (!cacheBtn) return;
+    if (await pwa.toolchainCached()) {
+      cacheBtn.textContent = "✓ C compiler cached for offline";
+      cacheBtn.disabled = true;
+    }
+  };
+  void paintToolchain();
+
+  cacheBtn?.addEventListener("click", async () => {
+    cacheBtn.disabled = true;
+    cacheBtn.textContent = "caching…";
+    const result = await pwa.cacheToolchain(({ done, total, bytes }) => {
+      cacheBtn.textContent = `caching… ${done}/${total} (${(bytes / 1e6).toFixed(1)} MB)`;
+    });
+    if (result.ok) {
+      cacheBtn.textContent = `✓ C compiler cached for offline (${(result.bytes / 1e6).toFixed(1)} MB)`;
+    } else {
+      cacheBtn.textContent = "cache the C compiler for offline (~15 MB)";
+      cacheBtn.disabled = false;
+      logConsole(`✗ compiler caching failed: ${result.reason}`, "err");
+    }
+  });
+
+  updateBtn?.addEventListener("click", async () => {
+    updateBtn.disabled = true;
+    updateBtn.textContent = "checking…";
+    const outcome = await pwa.checkForUpdates();
+    updateBtn.textContent =
+      outcome === "up-to-date"
+        ? "✓ up to date"
+        : outcome === "update-available"
+          ? "update found — see the reload bar"
+          : "check for updates";
+    setTimeout(() => {
+      updateBtn.textContent = "check for updates";
+      updateBtn.disabled = false;
+    }, 4000);
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Chrome: programs drawer, info window, "new" button
 // ---------------------------------------------------------------------------
 let drawerReturnFocus = null;
@@ -1397,6 +1454,7 @@ async function main() {
   bindKeyboard();
   bindTransport();
   bindSensors();
+  bindPwa();
   const float = initFloat();
   const device = initDevice();
   // Authorizing a badge inside the flash (or on-badge) dialog adds a port

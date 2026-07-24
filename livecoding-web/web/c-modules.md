@@ -41,8 +41,14 @@ instead of crashing.
      runtime API. Edit this.
    - `fastcode.py` — a plain-Python **simulator fallback** with the same
      functions. The browser preview imports this one, because a browser
-     cannot execute ESP32-S3 machine code. Keep it behaviour-identical to
-     the C version (it's also great documentation of what the C does).
+     cannot execute ESP32-S3 machine code. The editor **checks the two
+     stay in sync at the API level**: if the C exports a name the fallback
+     lacks (or vice versa), a console warning spells out exactly what the
+     badge will have that the preview won't. What the functions *compute*
+     isn't verified yet — that needs running your C in the preview, which
+     is on the roadmap (the toolchain already carries the wasm backend for
+     it). Until then: when you edit one file, touch the other; the
+     fallback doubles as readable documentation of what the C does.
 4. Press **build for badge** in the bar under the tabs when you want the
    real thing compiled. Building needs a compiler (see below); the preview
    never does.

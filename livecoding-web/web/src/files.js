@@ -228,12 +228,14 @@ mp_obj_t mpy_init(mp_obj_fun_bc_t *self, size_t n_args, size_t n_kw, mp_obj_t *a
 // prefers .py over .mpy, so shipping both would silently shadow the native
 // build with the slow one).
 export function pyFallbackTemplate(name) {
-  return `# ${name}.py — simulator fallback for native/${name}.c
+  return `# ${name}.py — what the browser preview runs in place of native/${name}.c
+# (a browser can't execute ESP32-S3 machine code; the badge gets the real
+# compiled ${name}.mpy, and this file never leaves the editor).
 #
-# The browser can't run ESP32-S3 machine code, so the preview imports THIS
-# file instead of the compiled ${name}.mpy. Keep it behaviour-identical to
-# the C module: same functions, same results, just slower.
-# It is not installed on the badge (there the native .mpy is the real thing).
+# The editor checks automatically that this file and the C module export the
+# same names, and warns in the console when they drift. What the functions
+# *do* is not checked (yet) — if this file and the C disagree, the preview
+# shows something the badge won't. Editing one? Touch the other.
 
 
 def add(a, b):

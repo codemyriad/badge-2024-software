@@ -285,6 +285,48 @@ assert.equal(
 assert.equal(appErrors[0].file, "fastcode.py", "error attributed to the module file");
 assert.equal(appErrors[0].line, 2, "at the raising line");
 
+// Fallback parity: the C module exports add+mul, the fallback only add.
+// The swap succeeds (preview runs what it has) but the drift is called out,
+// in both directions.
+const parityBundle = JSON.stringify({
+  __tlp_files__: 1,
+  files: {
+    "app.py": multiApp,
+    "fastcode.py": "def add(a, b):\n    return a + b\n\ndef only_here(x):\n    return x\n",
+    "native/fastcode.c":
+      "#include \"py/dynruntime.h\"\n" +
+      "// mp_store_global(MP_QSTR_add, ...); mp_store_global(MP_QSTR_mul, ...)\n" +
+      "mp_obj_t mpy_init(mp_obj_fun_bc_t *self, size_t n_args, size_t n_kw, mp_obj_t *args) {\n" +
+      "    MP_DYNRUNTIME_INIT_ENTRY\n" +
+      "    mp_store_global(MP_QSTR_add, MP_OBJ_FROM_PTR(&add_obj));\n" +
+      "    mp_store_global(MP_QSTR_mul, MP_OBJ_FROM_PTR(&mul_obj));\n" +
+      "    MP_DYNRUNTIME_INIT_EXIT\n" +
+      "}\n",
+  },
+});
+pyodide.globals.set("_test_parity_bundle", parityBundle);
+assert.equal(
+  pyodide.runPython("swap_app(_test_parity_bundle, carry=False, generation=7)"),
+  true,
+  "drifted fallback still runs in the preview",
+);
+const parityWarnings = pyodide.runPython(
+  "import json; json.dumps(_state['parity_warnings'])"
+);
+const warnings = JSON.parse(parityWarnings);
+assert.equal(warnings.length, 2, "both drift directions reported");
+assert.match(warnings[0], /missing mul/, "C-only export reported");
+assert.match(warnings[1], /only_here/, "fallback-only name reported");
+
+// The aligned demo-style project reports nothing.
+pyodide.globals.set("_test_clean_bundle", multiBundle);
+pyodide.runPython("swap_app(_test_clean_bundle, carry=False, generation=8)");
+assert.equal(
+  pyodide.runPython("len(_state['parity_warnings'])"),
+  0,
+  "aligned fallback yields no warnings",
+);
+
 await pyodide.runPythonAsync(`
 _state["input_task"].cancel()
 _state["task"].cancel()
@@ -293,4 +335,5 @@ await asyncio.sleep(0)
 
 console.log("PASS: latest badge cold boot and transactional CAP rejection");
 console.log("PASS: multi-file bundles (fallback import, purge, stub, attribution)");
+console.log("PASS: fallback/C API-surface parity warnings");
 process.exit(0);
