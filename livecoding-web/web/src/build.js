@@ -150,8 +150,12 @@ let clangWorkerIdleTimer = null;
 let compileSeq = 0;
 const pendingCompiles = new Map(); // id -> {resolve, onStatus}
 
-// Is the browser toolchain bundle reachable? (Served same-origin: on the
-// deployed site directly, locally through serve.py's caching proxy.)
+// Is the browser toolchain bundle reachable AND cleared for use? (Served
+// same-origin: on the deployed site directly, locally through serve.py's
+// caching proxy.) The manifest's runtimeValidated flag is the kill switch:
+// artifacts from this pipeline ship to real badges, so the toolchain stays
+// dark until its output has passed the QEMU battery — and can be disabled
+// server-side without a redeploy if a codegen problem ever surfaces.
 export async function probeBrowserToolchain() {
   if (browserProbe && Date.now() - browserProbe.at < ENDPOINT_PROBE_TTL) {
     return browserProbe.available;
@@ -159,7 +163,10 @@ export async function probeBrowserToolchain() {
   let available = false;
   try {
     const r = await fetch(TOOLCHAIN_URL, { method: "GET" });
-    available = r.ok;
+    if (r.ok) {
+      const manifest = await r.json();
+      available = manifest?.runtimeValidated === true;
+    }
   } catch {
     available = false;
   }
@@ -364,7 +371,14 @@ export async function buildProject(
       };
     }
     // Infrastructure trouble (toolchain fetch/boot failed): fall through to
-    // the compile endpoint if one exists.
+    // the compile endpoint if one exists — but say why, or the fallback
+    // silently masks a broken browser toolchain.
+    console.warn(
+      "in-browser compile unavailable:",
+      response?.error,
+      "\n",
+      response?.rawOutput || ""
+    );
   }
 
   const endpoint = await probeEndpoint();

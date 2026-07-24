@@ -49,19 +49,23 @@ async function ensureBoot(id) {
   if (bootPromise) return bootPromise;
   bootPromise = (async () => {
     // Everything in parallel: the compiler, its data, and Python-side tools.
-    const [clangMjsBytes, wasmGz, tcTar, mpTar, wheel] = await Promise.all([
-      fetchBytes("clang.mjs", "fetching compiler glue…", id),
+    // clang.mjs is imported from its real same-origin URL (not a blob:) —
+    // the Emscripten glue resolves relative paths against import.meta.url,
+    // and a blob: base makes its URL constructor throw.
+    const clangMjsUrl = new URL(BASE + "clang.mjs", self.location.origin).href;
+    const [clangModule, wasmGz, tcTar, mpTar, wheel, arWheel] = await Promise.all([
+      import(clangMjsUrl),
       fetchBytes("clang.wasm.gz", "downloading the C compiler (one-time, ~14 MB)…", id),
       fetchBytes("toolchain-data.tar.gz", "fetching headers + runtime libs…", id),
       fetchBytes("mp-natmod.tar.gz", "fetching MicroPython build tools…", id),
       fetchBytes("pyelftools.whl", "fetching ELF tooling…", id),
+      // mpy_ld reads .a archives (compiler-rt builtins) through the `ar` package.
+      fetchBytes("ar.whl", "fetching archive tooling…", id),
     ]);
 
     post({ type: "progress", id, note: "unpacking the compiler…" });
     const wasmBytes = await gunzip(wasmGz);
-    const createClang = (
-      await import(URL.createObjectURL(new Blob([clangMjsBytes], { type: "text/javascript" })))
-    ).default;
+    const createClang = clangModule.default;
 
     post({ type: "progress", id, note: "booting Python tooling…" });
     const { loadPyodide } = await import(
@@ -79,11 +83,12 @@ async function ensureBoot(id) {
     pyodide.unpackArchive(mpTar, "gztar", { extractDir: "/mp" });
     pyodide.FS.mkdirTree("/pylib");
     pyodide.unpackArchive(wheel, "zip", { extractDir: "/pylib" });
+    pyodide.unpackArchive(arWheel, "zip", { extractDir: "/pylib" });
     pyodide.runPython(`
 import sys
 sys.path.insert(0, "/pylib")
 sys.path.insert(0, "/mp/mp/tools")
-import elftools  # fail fast if the wheel is broken
+import elftools, ar  # fail fast if a wheel is broken
 `);
 
     const cc1 = JSON.parse(
@@ -227,6 +232,9 @@ os.makedirs(${JSON.stringify(work)} + "/build")
     print: (s) => (stderrText += s + "\n"),
     printErr: (s) => (stderrText += s + "\n"),
     wasmBinary: wasmBytes,
+    // Belt and braces: only .gz exists on the server, so any code path that
+    // ignores wasmBinary must never fetch the bare path.
+    locateFile: (file) => BASE + file,
     noInitialRun: true,
   });
   clang.FS.mkdirTree("/rsrc/include");
