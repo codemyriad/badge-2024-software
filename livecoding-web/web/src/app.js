@@ -22,10 +22,10 @@ import {
   cModules,
   moduleNameError,
   cModuleTemplate,
-  pyFallbackTemplate,
   ensureImportShim,
 } from "./files.js";
 import { buildProject, artifactFiles } from "./build.js";
+import { buildPreview } from "./preview-build.js";
 import { initSensors } from "./sensors.js";
 import { initPwa } from "./pwa.js";
 import { initLibrary } from "./library.js";
@@ -332,6 +332,90 @@ function noteEditorSource(src, { run = true } = {}) {
   scheduleNativeBuildCheck(src);
 }
 
+// ---------------------------------------------------------------------------
+// Native preview: the C modules of a bundle, compiled to run in the SIM.
+// ---------------------------------------------------------------------------
+// A bundle with native/<mod>.c can't be swapped until those modules are
+// compiled to WebAssembly and injected into the worker's Pyodide. This mirrors
+// the desiredPending machinery: while compiling, the swap is "pending"; on
+// failure a diagnostic pins to the C line and the last good app keeps running;
+// on success the modules are sent (a `native` message) right before the swap.
+const nativePreviewCache = new Map(); // bundle -> {name: Uint8Array}
+const nativePreviewStatus = new Map(); // bundle -> "building"|"failed"|"unavailable"
+let nativePreviewSeq = 0;
+
+function bundleHasC(src) {
+  return cModules(parseBundle(src)).length > 0;
+}
+
+// Ready to swap? True when the bundle has no C modules, or all of them are
+// compiled and cached for this exact bundle.
+function nativePreviewReady(src) {
+  return !bundleHasC(src) || nativePreviewCache.has(src);
+}
+
+// Send a bundle's compiled native modules to the worker (before its swap).
+function sendNativeModules(src) {
+  const modules = nativePreviewCache.get(src);
+  if (modules && worker) send({ type: "native", modules });
+}
+
+// Compile the C modules of `src` for the preview (cached, per module). On
+// success, retrigger the swap if `src` is still what the editor wants.
+function ensureNativePreview(src) {
+  if (nativePreviewCache.has(src) || nativePreviewStatus.get(src) === "building") return;
+  nativePreviewStatus.set(src, "building");
+  const token = ++nativePreviewSeq;
+  updateFileHint();
+  buildPreview(parseBundle(src), {
+    onStatus: (note) => {
+      if (nativePreviewStatus.get(src) === "building") {
+        nativePreviewNote = note;
+        updateFileHint();
+      }
+    },
+  })
+    .then((result) => {
+      if (result == null) return; // no C modules after all
+      if (result.status === "ready") {
+        nativePreviewCache.set(src, result.modules);
+        nativePreviewStatus.delete(src);
+        // If this is still the desired source, drive the swap now.
+        if (src === desiredSrc && !previewUnavailable) {
+          requestSwap(src, { trackDesired: false });
+        }
+      } else if (result.status === "failed") {
+        nativePreviewStatus.set(src, "failed");
+        for (const d of result.diagnostics || []) {
+          logConsole(
+            `✗ ${d.file ?? "native preview"}:${d.line ?? "?"}: ${d.severity ?? "error"}: ${d.message}`,
+            "err"
+          );
+        }
+        if (result.rawOutput) logConsole(result.rawOutput, "err");
+        const first = (result.diagnostics || []).find((d) => d.severity !== "warning") ||
+          (result.diagnostics || [])[0];
+        if (src === editorSrc) {
+          showDiagnosticFor(src, "compile", first?.line ?? 1, first?.message || "native module failed to compile", first?.file);
+          desiredPending = false;
+        }
+      } else if (result.status === "unavailable") {
+        nativePreviewStatus.set(src, "unavailable");
+        if (nativePreviewNote !== result.reason) logConsole(`native preview: ${result.reason}`, "err");
+      }
+      nativePreviewNote = null;
+      updateFileHint();
+      renderRunState();
+    })
+    .catch((err) => {
+      nativePreviewStatus.set(src, "failed");
+      logConsole(`native preview error: ${err?.message || err}`, "err");
+      updateFileHint();
+    });
+}
+
+let nativePreviewNote = null;
+
 function requestSwap(src, { trackDesired = true } = {}) {
   if (trackDesired) noteEditorSource(src);
   if (!src.trim()) {
@@ -350,10 +434,21 @@ function requestSwap(src, { trackDesired = true } = {}) {
     return null;
   }
   if (src !== runningSrc) desiredPending = true;
+  // A bundle with C modules can't run until they're compiled for the preview.
+  // Kick that off (cached) and hold the swap; ensureNativePreview retriggers
+  // requestSwap when the modules are ready. A failed compile shows a
+  // diagnostic and never swaps, so the last good app stays on screen.
+  if (bundleHasC(src) && !nativePreviewReady(src)) {
+    if (nativePreviewStatus.get(src) !== "failed") ensureNativePreview(src);
+    desiredPending = nativePreviewStatus.get(src) !== "failed";
+    renderRunState();
+    return null;
+  }
   renderRunState();
   if (!worker) {
     return spawnWorker(src);
   }
+  sendNativeModules(src); // no-op when the bundle has no C modules
   const id = ++operationSeq;
   swapSrcById.set(id, src);
   clearTimeout(stabilityTimer);
@@ -1012,16 +1107,20 @@ function promptNewModule(kind) {
   project.files[MAIN_FILE] = ensureImportShim(project.files[MAIN_FILE] ?? "");
   if (kind === "c") {
     const cPath = `native/${trimmed}.c`;
-    const pyPath = `${trimmed}.py`;
     if (project.files[cPath]) return alert(`${cPath} already exists`);
+    if (`${trimmed}.py` in project.files) {
+      return alert(`a Python module named ${trimmed} already exists — pick another name`);
+    }
+    // Just the C: it runs as real compiled code in the preview and on the
+    // badge. No Python twin to keep in sync.
     project.files[cPath] = cModuleTemplate(trimmed);
-    // The simulator fallback is what makes the module runnable in the preview
-    // right away; it is not installed on the badge (see files.js).
-    if (!project.files[pyPath]) project.files[pyPath] = pyFallbackTemplate(trimmed);
     projectStructureChanged(cPath);
   } else {
     const pyPath = `${trimmed}.py`;
     if (project.files[pyPath]) return alert(`${pyPath} already exists`);
+    if (`native/${trimmed}.c` in project.files) {
+      return alert(`a C module named ${trimmed} already exists — pick another name`);
+    }
     project.files[pyPath] =
       `# ${pyPath} — import it from app.py:  import ${trimmed}\n\n`;
     projectStructureChanged(pyPath);
@@ -1030,12 +1129,7 @@ function promptNewModule(kind) {
 
 function removeFile(name) {
   if (name === MAIN_FILE || !(name in project.files)) return;
-  const cMod = /^native\/([^/]+)\.c$/.exec(name);
-  const also =
-    cMod && project.files[`${cMod[1]}.py`] !== undefined
-      ? `\n(Its simulator fallback ${cMod[1]}.py stays; remove it separately if unused.)`
-      : "";
-  if (!confirm(`Remove ${name} from this project?${also}`)) return;
+  if (!confirm(`Remove ${name} from this project?`)) return;
   delete project.files[name];
   projectStructureChanged(project.active === name ? MAIN_FILE : project.active);
 }
@@ -1161,46 +1255,61 @@ function nativeArtifactsForInstall() {
   return { needed: true, files: null };
 }
 
-// The explanatory line under the tabs whenever the project has C modules:
-// what the active file becomes, where it runs, and the build state.
+// The status line under the tabs while editing a C module: only what's
+// actionable — how the live compile is going, and the badge-build state.
+// No prose about what a C module is (that's the ? panel's job).
 function updateFileHint() {
   const hint = $("#file-hint");
   if (!hint) return;
-  const files = project.files;
-  const mods = cModules(files);
   const cMod = /^native\/([^/]+)\.c$/.exec(project.active);
-  if (!cMod && !mods.length) {
+  // Contextual to the C file you're editing; app.py has the run-dot instead.
+  if (!cMod) {
     hint.hidden = true;
     return;
   }
 
-  let explain = "";
-  if (cMod) {
-    const name = cMod[1];
-    const hasFallback = `${name}.py` in files;
-    explain =
-      `C module: compiles to <b>${name}.mpy</b> → <code>import ${name}</code> on the badge. ` +
-      (hasFallback
-        ? `The preview runs <b>${name}.py</b> instead (browsers can't run ESP32-S3 code). `
-        : `No <b>${name}.py</b> fallback — the preview can't run this module. `);
+  const chips = [];
+
+  // A compile error pinned to THIS file is the render-stable "broken" signal
+  // (it survives the debounced badge-build refresh that the raw preview
+  // status races with).
+  const brokenHere =
+    diagnosticKind === "compile" &&
+    diagnosticFile === project.active &&
+    diagnosticSrc === editorSrc;
+
+  // Live preview compile — the thing that changes as you type.
+  const ps = nativePreviewStatus.get(editorSrc);
+  if (brokenHere) {
+    chips.push(`<span class="build-err">✗ won't compile — line ${diagnosticLine ?? "?"}</span>`);
+  } else if (ps === "building") {
+    chips.push(`<span class="build-busy">${nativePreviewNote || "compiling…"}</span>`);
+  } else if (ps === "unavailable") {
+    chips.push(`<span class="build-err">preview compiler unavailable</span>`);
+  } else if (nativePreviewCache.has(editorSrc)) {
+    chips.push(`<span class="build-ok">✓ live in the preview</span>`);
   }
 
-  let buildHtml = "";
-  const s = nativeBuild.status;
+  // Badge build — only surfaced as an action or a result, never as filler.
+  // Skip it while the code doesn't compile: fix the error first.
+  const s = brokenHere ? "checking" : nativeBuild.status;
   if (s === "built") {
-    const src = nativeBuild.source === "cache" ? "cached" : nativeBuild.source;
-    buildHtml = `<span class="build-ok">✓ built for ESP32-S3 (${src})</span>`;
-  } else if (s === "building" || s === "checking") {
-    buildHtml = `<span class="build-busy">${s === "building" ? (nativeBuild.note || "building…") : "checking…"}</span>`;
+    chips.push(`<span class="build-ok">✓ built for badge</span>`);
+  } else if (s === "building") {
+    chips.push(`<span class="build-busy">${nativeBuild.note || "building for badge…"}</span>`);
   } else if (s === "failed") {
-    buildHtml = `<span class="build-err">✗ build failed — see the marked line / console</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
+    chips.push(`<span class="build-err">✗ badge build failed</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`);
   } else if (s === "unavailable") {
-    buildHtml = `<span class="build-err">no compiler reachable</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
-  } else if (mods.length) {
-    buildHtml = `<span class="build-todo">not built yet</span> <button id="btn-native-build" class="tbtn build-btn">build for badge</button>`;
+    chips.push(`<button id="btn-native-build" class="tbtn build-btn">build for badge</button>`);
+  } else if (s !== "checking") {
+    chips.push(`<button id="btn-native-build" class="tbtn build-btn">build for badge</button>`);
   }
 
-  hint.innerHTML = explain + buildHtml;
+  if (!chips.length) {
+    hint.hidden = true;
+    return;
+  }
+  hint.innerHTML = chips.join(`<span class="hint-sep">·</span>`);
   hint.hidden = false;
   $("#btn-native-build")?.addEventListener("click", () => void runNativeBuild());
 }
@@ -1491,8 +1600,8 @@ async function main() {
       if (options.run !== false) library?.onCodeChanged(bundle);
       device.setSourceAvailable(options.run !== false);
       noteEditorSource(bundle, options);
-      if (project.active !== MAIN_FILE && /^native\//.test(project.active)) {
-        updateFileHint(); // fallback presence can change wording
+      if (/^native\//.test(project.active)) {
+        updateFileHint(); // preview-compile status can change as you type
       }
     },
     onRun: (text) => {

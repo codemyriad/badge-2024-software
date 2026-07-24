@@ -397,6 +397,7 @@ function makeChost(wasm, pyodideFS) {
 let pyodide = null;
 let swapFn = null;
 let resetFn = null;
+let installNativeFn = null;
 const preReadyQueue = [];
 
 async function fetchOk(rel) {
@@ -439,6 +440,7 @@ async function boot() {
   await pyodide.runPythonAsync(await bootPyPromise);
   swapFn = pyodide.globals.get("swap_app");
   resetFn = pyodide.globals.get("reset_app");
+  installNativeFn = pyodide.globals.get("install_native_module");
 
   post({ type: "ready" });
   for (const m of preReadyQueue) handle(m);
@@ -479,8 +481,32 @@ function doSwap(src, carry = true, id = null) {
   post({ type: "swapped", ok, id, generation: ok ? generation : null });
 }
 
+// Write a compiled C module (native/<name>.c → a wasm CPython extension) into
+// Pyodide's FS so the next swap's `import <name>` runs the REAL C. The bytes
+// come from the preview-compile worker (src/preview-build.js). Idempotent and
+// cheap; a no-op module set clears nothing.
+function installNativeModules(modules) {
+  if (!installNativeFn || !modules) return;
+  for (const [name, bytes] of Object.entries(modules)) {
+    try {
+      installNativeFn(name, bytes);
+    } catch (err) {
+      post({
+        type: "print",
+        stream: "err",
+        text: `failed to load native module ${name}: ${err?.message || err}`,
+      });
+    }
+  }
+}
+
 function handle(msg) {
   switch (msg.type) {
+    case "native":
+      // A batch of freshly compiled C modules, sent just before the swap
+      // that imports them.
+      installNativeModules(msg.modules);
+      break;
     case "swap":
       doSwap(msg.src, msg.carry !== false, msg.id ?? null);
       break;
@@ -575,7 +601,7 @@ self.onmessage = (ev) => {
     });
     return;
   }
-  if (!swapFn && (msg.type === "swap" || msg.type === "reset")) {
+  if (!swapFn && (msg.type === "swap" || msg.type === "reset" || msg.type === "native")) {
     preReadyQueue.push(msg);
     return;
   }

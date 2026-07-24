@@ -1,0 +1,65 @@
+{
+  "version": "mpy-preview-v1",
+  "comment": "Frozen clang -cc1 (cc1) and wasm-ld (ld) arg-vector templates for the in-browser MicroPython-natmod -> Pyodide side-module preview. Shape matches web/src/preview-worker.js: it fills only {IN}/{OUT}/{QSTR}/{MOD}, mounts preview-sysroot.tar.gz at /sysroot/<path>, and works in /work. Compile with clang.wasm (esp-clang 19.1.2 / LLVM 19.1.2); link with wasm-ld.wasm (LLVM 19.1.2, lld wasm flavor). Derived from emscripten 5.0.3 `emcc -v` for a SIDE_MODULE build (clang-23 line), adapted to LLVM-19: dropped clang '-mllvm -wasm-use-legacy-eh' and wasm-ld '--no-stack-first' (both LLVM-23-only; LLVM-19 makes them the default). Verified: all 9 proof natmods compile+link+run in node-Pyodide 314.0.2 (CPython 3.14.2).",
+  "clang": "esp-19.1.2_20250312 (LLVM 19.1.2)",
+  "lld": "esp-19.1.2_20250312 (LLVM 19.1.2), wasm flavor",
+  "target": "wasm32-unknown-emscripten",
+  "pyodideAbi": "cpython-314-wasm32-emscripten",
+  "mounts": {
+    "sysrootTarMountedAt": "/sysroot",
+    "workDir": "/work",
+    "roots": {
+      "/sysroot/clang-resource": "clang resource dir (include/ = LLVM-19 builtin headers)",
+      "/sysroot/emscripten-sysroot": "emscripten wasm32 musl/libc headers",
+      "/sysroot/pyinc": "CPython 3.14 headers (Python.h)",
+      "/sysroot/shim": "py/dynruntime.h + mpshim_runtime.c"
+    }
+  },
+  "placeholders": {
+    "{IN}": "input .c path (relative to /work)",
+    "{OUT}": "output path (.o for cc1, .so for ld)",
+    "{QSTR}": "per-module force-included MP_QSTR_* header (relative to /work); an empty file is fine for TUs with no qstrs",
+    "{MOD}": "module import name (unused by these templates; provided by the worker)"
+  },
+  "cc1Note": "Run once per translation unit: the UNCHANGED user natmod .c, /sysroot/shim/mpshim_runtime.c, and the generated PyInit glue .c. All three share this vector. wasm-ld resolves CPython symbols dynamically, so no Python.h archive is linked.",
+  "cc1": [
+    "-cc1", "-triple", "wasm32-unknown-emscripten",
+    "-O2", "-emit-obj", "-disable-free", "-clear-ast-before-backend",
+    "-disable-llvm-verifier", "-discard-value-names",
+    "-mrelocation-model", "pic", "-pic-level", "2",
+    "-mframe-pointer=none", "-ffp-contract=on", "-fno-rounding-math",
+    "-mconstructor-aliases",
+    "-target-feature", "+mutable-globals",
+    "-target-feature", "+exception-handling",
+    "-target-feature", "+multivalue",
+    "-target-feature", "+reference-types",
+    "-exception-model=wasm", "-mllvm", "-wasm-enable-eh",
+    "-target-cpu", "generic",
+    "-debugger-tuning=gdb",
+    "-fdebug-compilation-dir=/work", "-fcoverage-compilation-dir=/work",
+    "-resource-dir", "/sysroot/clang-resource",
+    "-include", "{QSTR}",
+    "-D", "EMSCRIPTEN",
+    "-I", "/sysroot/shim", "-I", "/sysroot/pyinc",
+    "-internal-isystem", "/sysroot/clang-resource/include",
+    "-internal-isystem", "/sysroot/emscripten-sysroot",
+    "-ferror-limit", "19", "-fvisibility=hidden", "-fwrapv",
+    "-fgnuc-version=4.2.1", "-fskip-odr-check-in-gmf",
+    "-vectorize-loops", "-vectorize-slp",
+    "-mllvm", "-combiner-global-alias-analysis=false",
+    "-mllvm", "-wasm-enable-sjlj",
+    "-mllvm", "-disable-lsr",
+    "-o", "{OUT}", "-x", "c", "{IN}"
+  ],
+  "ldNote": "Single wasm-ld invocation. Starts with '-flavor','wasm' because the worker calls the lld multiplexer via callMain (argv[0] is not 'wasm-ld'). The worker appends the object basenames AFTER this vector. Undefined CPython symbols become dynamic (env) imports; only PyInit_<mod> and __wasm_call_ctors are exported (all else is -fvisibility=hidden).",
+  "ld": [
+    "-flavor", "wasm",
+    "--experimental-pic",
+    "--unresolved-symbols=import-dynamic",
+    "-shared",
+    "--export-dynamic",
+    "--export=__wasm_call_ctors",
+    "--strip-debug",
+    "-o", "{OUT}"
+  ]
+}

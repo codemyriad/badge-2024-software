@@ -2,8 +2,9 @@
 //
 // A project is a map of file name -> text. "app.py" is always present and is
 // the app entry point; everything else is optional: extra Python modules
-// ("util.py"), C native modules ("native/fastcode.c"), and their simulator
-// fallbacks ("fastcode.py").
+// ("util.py") and C native modules ("native/fastcode.c"). A C module runs as
+// real compiled code in both places — WebAssembly in the preview, an Xtensa
+// .mpy on the badge — so there is no separate Python stand-in to keep in sync.
 //
 // The rest of the editor (run-state tracking, drafts, recovery, previews)
 // keys everything on ONE source string. Rather than teach every one of those
@@ -144,20 +145,27 @@ export function pyModules(files) {
 
 export const hasCModules = (files) => cModules(files).length > 0;
 
+// A .py module and a C module can't share a name: on the badge the .py would
+// shadow the compiled .mpy, and in the preview they'd both claim `import
+// <name>`. Returns the conflicting names (empty if none).
+export function moduleNameConflicts(files) {
+  const c = new Set(cModules(files).map((m) => m.name));
+  return pyModules(files).map((m) => m.name).filter((n) => c.has(n));
+}
+
 // The app.py text (the only part legacy code paths like slimPython care about).
 export function mainSource(files) {
   return files[MAIN_FILE] ?? "";
 }
 
-// The Python files that belong ON THE BADGE: app.py plus every .py module
-// that is NOT the simulator fallback of a C module. Fallbacks stay behind
-// because MicroPython prefers foo.py over foo.mpy — installing both would
-// silently shadow the native module with the slow Python copy.
+// The Python files that belong ON THE BADGE: app.py plus every .py module.
+// (There are no simulator "twins" — a C module runs as REAL compiled code in
+// the preview too, so a <mod>.py that shadows <mod>.mpy would only ever be a
+// mistake. Name validation keeps a .py from colliding with a C module.)
 export function badgePyFiles(files) {
-  const native = new Set(cModules(files).map((m) => m.name));
   const out = [{ name: MAIN_FILE, text: mainSource(files) }];
-  for (const { name, path } of pyModules(files)) {
-    if (!native.has(name)) out.push({ name: path, text: files[path] });
+  for (const { path } of pyModules(files)) {
+    out.push({ name: path, text: files[path] });
   }
   return out;
 }
@@ -191,30 +199,38 @@ export function ensureImportShim(appSource) {
 // mpy_init signature matches py/dynruntime.h in MicroPython v1.28 (the badge
 // firmware pin) — older 0-arg examples found online will not build.
 export function cModuleTemplate(name) {
-  return `// native/${name}.c — a C module for the badge (ESP32-S3).
+  return `// native/${name}.c — write a function in C, call it from Python:
 //
-// Compiles to ${name}.mpy, a MicroPython *dynamic native module*: it ships
-// inside your app and loads at import time — no firmware rebuild, no
-// reflashing. On the badge:   import ${name}
+//     import ${name}
+//     ${name}.add(20, 22)      # -> 42
 //
-// You write against py/dynruntime.h (a small, stable subset of the
-// MicroPython C API): integers, floats, strings, bytes, buffers, exceptions.
-// No ESP-IDF calls, no arbitrary libc — see the docs panel for what's in.
+// Adding a function is two steps: write it, then register it in mpy_init()
+// at the bottom. The 'add' below is the worked example — copy it. Values
+// cross the boundary as mp_obj_t; the mp_* helpers convert to and from C.
+// You have ints (32-bit, like the badge), floats, str, bytes, buffers and
+// exceptions — see the ? panel for the whole list.
 
 #include "py/dynruntime.h"
 
-// add(a, b): the classic. Replace with something worth doing in C.
+// Step 1 — the function. Args arrive as mp_obj_t; unwrap to C, do the work,
+// wrap the result back up.
 static mp_obj_t ${name}_add(mp_obj_t a_obj, mp_obj_t b_obj) {
-    mp_int_t a = mp_obj_get_int(a_obj);
+    mp_int_t a = mp_obj_get_int(a_obj);   // Python int -> C int
     mp_int_t b = mp_obj_get_int(b_obj);
-    return mp_obj_new_int(a + b);
+    return mp_obj_new_int(a + b);         // C int -> Python int
 }
+// Make it callable from Python. The _2 is how many arguments it takes
+// (there's _0, _1, _2, _3, and _VAR for a variable number).
 static MP_DEFINE_CONST_FUN_OBJ_2(${name}_add_obj, ${name}_add);
 
-// Called once at import: register everything the module exports.
+// Step 2 — mpy_init() runs once, when Python imports the module. Keep the
+// ENTRY/EXIT lines and the signature exactly as-is (that's the required
+// frame). In between, add one line per function you want to expose:
+//     mp_store_global(MP_QSTR_<python_name>, MP_OBJ_FROM_PTR(&<your_obj>));
 mp_obj_t mpy_init(mp_obj_fun_bc_t *self, size_t n_args, size_t n_kw, mp_obj_t *args) {
     MP_DYNRUNTIME_INIT_ENTRY
 
+    // exposes it as ${name}.add
     mp_store_global(MP_QSTR_add, MP_OBJ_FROM_PTR(&${name}_add_obj));
 
     MP_DYNRUNTIME_INIT_EXIT
@@ -222,23 +238,3 @@ mp_obj_t mpy_init(mp_obj_fun_bc_t *self, size_t n_args, size_t n_kw, mp_obj_t *a
 `;
 }
 
-// The simulator fallback for a C module: plain Python with the same API.
-// The browser preview imports this; the badge imports the compiled .mpy
-// (the fallback is deliberately NOT installed on the badge — MicroPython
-// prefers .py over .mpy, so shipping both would silently shadow the native
-// build with the slow one).
-export function pyFallbackTemplate(name) {
-  return `# ${name}.py — what the browser preview runs in place of native/${name}.c
-# (a browser can't execute ESP32-S3 machine code; the badge gets the real
-# compiled ${name}.mpy, and this file never leaves the editor).
-#
-# The editor checks automatically that this file and the C module export the
-# same names, and warns in the console when they drift. What the functions
-# *do* is not checked (yet) — if this file and the C disagree, the preview
-# shows something the badge won't. Editing one? Touch the other.
-
-
-def add(a, b):
-    return a + b
-`;
-}

@@ -69,15 +69,45 @@ sys.modules["time"] = time
 assert hasattr(time, "ticks_us"), "fakes/time.py did not shadow the stdlib"
 
 import os
+import importlib.machinery
 
 os.makedirs("/flash", exist_ok=True)
 os.makedirs("/live", exist_ok=True)
+# C native modules run in the preview as REAL compiled code: the editor
+# compiles native/<m>.c to a WebAssembly CPython extension (against a shim
+# that reimplements MicroPython's py/dynruntime.h on CPython — see
+# web/src/preview-build.js and native-build/browser-preview/) and the worker
+# drops the .so here. No hand-written Python twin, so nothing can drift.
+os.makedirs("/live-native", exist_ok=True)
 
 # Multi-file projects: extra modules are written to /live and imported from
 # there. Appended (not prepended) so a user module can never shadow the badge
-# firmware or the fakes.
-if "/live" not in sys.path:
-    sys.path.append("/live")
+# firmware or the fakes. /live-native holds the compiled C extensions.
+for _p in ("/live", "/live-native"):
+    if _p not in sys.path:
+        sys.path.append(_p)
+
+# The ABI-tagged extension suffix CPython-in-wasm expects, e.g.
+# ".cpython-314-wasm32-emscripten.so". Compiled modules must carry it or the
+# import machinery won't find them.
+_EXT_SUFFIX = importlib.machinery.EXTENSION_SUFFIXES[0]
+
+
+def native_so_path(name):
+    """Where the worker writes a compiled C module's .so (JS reads this)."""
+    return "/live-native/" + name + _EXT_SUFFIX
+
+
+def install_native_module(name, so_bytes):
+    """Called by the worker (via PyProxy) once native/<name>.c is compiled:
+    write the .so and forget any previous import so the next `import <name>`
+    loads the fresh build. so_bytes is a JS Uint8Array / bytes-like."""
+    data = bytes(so_bytes)
+    with open(native_so_path(name), "wb") as f:
+        f.write(data)
+    sys.modules.pop(name, None)
+    importlib.invalidate_caches()  # so the next import sees the fresh .so
+
 
 # --- multi-file bundles -------------------------------------------------------
 # The editor sends a whole project as ONE string (see web/src/files.js): either
@@ -103,32 +133,22 @@ def _parse_bundle(src):
         return {_MAIN_FILE: src}
 
 
-def _c_module_stub(name):
-    return (
-        "raise ImportError(\n"
-        "    %r\n"
-        ")\n"
-        % (
-            name
-            + " is a C module (native/"
-            + name
-            + ".c). The browser preview can't run"
-            " ESP32-S3 native code; add a "
-            + name
-            + ".py fallback with the same"
-            " functions to preview it here, or flash the app to a real badge."
-        )
-    )
+def _c_module_names(files):
+    return {
+        name[len("native/") : -len(".c")]
+        for name in files
+        if name.startswith("native/") and name.endswith(".c")
+    }
 
 
 def _sync_live_files(files):
-    """Write a project's importable modules under /live and drop the rest.
-
-    C modules (native/<m>.c) aren't runnable here: unless the project carries
-    a <m>.py fallback, an explanatory ImportError stub takes their place.
-    Previously-written modules that vanished from the project are deleted so
-    imports can't silently resolve against a stale file.
-    """
+    """Write a project's importable Python modules under /live and drop the
+    rest. C modules are handled separately (compiled .so injected via
+    install_native_module); a C module whose .so hasn't arrived yet has no
+    file here, so `import <name>` fails cleanly and the swap keeps the last
+    good app — the page shows the compile status. Stale .py/.so left by a
+    renamed/removed module are deleted so an import can't resolve against
+    them."""
     keep = {_MAIN_FILE}  # app.py is written separately, on commit
     for name, text in files.items():
         if name == _MAIN_FILE or not name.endswith(".py") or "/" in name:
@@ -136,79 +156,44 @@ def _sync_live_files(files):
         keep.add(name)
         with open("/live/" + name, "w") as f:
             f.write(text)
-    for name, _ in files.items():
-        if name.startswith("native/") and name.endswith(".c"):
-            mod = name[len("native/") : -len(".c")]
-            stub = mod + ".py"
-            if stub not in keep:
-                keep.add(stub)
-                with open("/live/" + stub, "w") as f:
-                    f.write(_c_module_stub(mod))
     for existing in os.listdir("/live"):
         if existing.endswith(".py") and existing not in keep:
             try:
                 os.remove("/live/" + existing)
             except OSError:
                 pass
+    # Drop compiled modules that are no longer part of the project.
+    c_names = _c_module_names(files)
+    for existing in os.listdir("/live-native"):
+        if not existing.endswith(_EXT_SUFFIX):
+            continue
+        mod = existing[: -len(_EXT_SUFFIX)]
+        if mod not in c_names:
+            try:
+                os.remove("/live-native/" + existing)
+            except OSError:
+                pass
+            sys.modules.pop(mod, None)
+    # The import machinery caches each directory's listing; without this a
+    # module just written here (e.g. re-added after being removed) can fail to
+    # import with ModuleNotFoundError because the finder still sees the old
+    # contents. Re-stat on the next import.
+    importlib.invalidate_caches()
 
 
 def _purge_live_modules():
-    """Forget every module imported from /live so the next import re-reads the
-    freshly written files. Module-level state resets on each edit, exactly like
-    app.py's own globals."""
+    """Forget every module imported from /live or /live-native so the next
+    import re-reads the freshly written files. Module-level state resets on
+    each edit, exactly like app.py's own globals."""
     for name in list(sys.modules):
         mod = sys.modules[name]
         file = getattr(mod, "__file__", None)
-        if isinstance(file, str) and file.startswith("/live/") and file != LIVE_FILE:
+        if (
+            isinstance(file, str)
+            and file != LIVE_FILE
+            and (file.startswith("/live/") or file.startswith("/live-native/"))
+        ):
             del sys.modules[name]
-
-
-import re as _re
-
-_C_EXPORT_RE = _re.compile(r"mp_store_global\(\s*MP_QSTR_([A-Za-z0-9_]+)")
-
-
-def _check_fallback_parity(files):
-    """The preview runs <mod>.py while the badge runs the compiled C, so the
-    two can drift apart silently. The editor owns the part of that risk a
-    machine can check: compare the names the C module exports against what
-    the fallback actually defines, and call out both directions of drift.
-    (Behavioural equality still needs the C executed — that's what the
-    wasm32 backend in the toolchain is reserved for.) Returns the warning
-    strings; they are also printed so they land in the console panel."""
-    warnings = []
-    for name, text in files.items():
-        m = _re.match(r"native/([A-Za-z0-9_]+)\.c$", name)
-        if not m:
-            continue
-        mod_name = m.group(1)
-        if mod_name + ".py" not in files:
-            continue  # no fallback: the ImportError stub already explains
-        c_exports = set(_C_EXPORT_RE.findall(text))
-        if not c_exports:
-            continue
-        try:
-            module = __import__(mod_name)
-        except Exception:
-            continue  # a broken fallback surfaces through the app's own import
-        py_names = {n for n in dir(module) if not n.startswith("_")}
-        missing = sorted(c_exports - py_names)
-        extra = sorted(py_names - c_exports)
-        if missing:
-            warnings.append(
-                f"[fallback] {mod_name}.py is missing {', '.join(missing)} "
-                f"(exported by native/{mod_name}.c): the badge will have "
-                f"{'them' if len(missing) > 1 else 'it'} - this preview won't"
-            )
-        if extra:
-            warnings.append(
-                f"[fallback] {mod_name}.py defines {', '.join(extra)} that "
-                f"native/{mod_name}.c doesn't export: works in this preview, "
-                f"AttributeError on the badge"
-            )
-    for warning in warnings:
-        print(warning, file=sys.stderr)
-    return warnings
 
 
 def _instance_generation(instance):
@@ -413,7 +398,6 @@ _state = {
     "app": None,
     "src": None,  # the accepted project bundle (see _parse_bundle)
     "files": set(),  # project file names of the bundle being run/probed
-    "parity_warnings": [],  # fallback-vs-C surface drift (see _check_fallback_parity)
     "task": None,
     "input_task": None,
 }
@@ -678,9 +662,6 @@ def swap_app(src, carry=True, generation=None):
         eventbus.emit(event)
     _state["app"] = new
     _state["src"] = src
-    # C-module fallbacks: warn (console + _state, for the page/tests) when
-    # the .py fallback's surface drifts from what the C module exports.
-    _state["parity_warnings"] = _check_fallback_parity(files)
     if "leds" not in src:
         _clear_leds()  # incoming app never drives the ring: don't inherit glow
     return True

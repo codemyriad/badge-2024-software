@@ -180,16 +180,19 @@ assert.equal(appErrors.length, 1, "CAP rejection should report one swap error");
 assert.equal(appErrors[0].kind, "swap");
 assert.match(appErrors[0].message, /replace|str/i);
 
-// --- multi-file bundles -------------------------------------------------------
+// --- multi-file bundles (Python modules) --------------------------------------
+// C modules run as compiled code (covered by test-native-preview.mjs with a
+// real .so); here we exercise a plain Python sibling module and the per-edit
+// re-import that keeps the live preview honest.
 
-const multiApp = `
+const helperApp = `
 import app
-import fastcode
+import helper
 
 class Multi(app.App):
     def __init__(self, config=None):
         super().__init__()
-        self.answer = fastcode.add(20, 22)
+        self.answer = helper.add(20, 22)
 
     def update(self, delta_ms):
         return False
@@ -199,133 +202,46 @@ class Multi(app.App):
 
 __app_export__ = Multi
 `;
-const fallback = "def add(a, b):\n    return a + b\n";
-const multiBundle = JSON.stringify({
+const bundleWith = (helper) => JSON.stringify({
   __tlp_files__: 1,
-  files: {
-    "app.py": multiApp,
-    "fastcode.py": fallback,
-    "native/fastcode.c": "// irrelevant to the sim\n",
-  },
+  files: { "app.py": helperApp, "helper.py": helper },
 });
 
 appErrors.length = 0;
-pyodide.globals.set("_test_multi_bundle", multiBundle);
-assert.equal(
-  pyodide.runPython("swap_app(_test_multi_bundle, generation=3)"),
-  true,
-  "multi-file bundle with a .py fallback should start",
-);
-assert.equal(
-  pyodide.runPython("_state['app'].answer"),
-  42,
-  "the app should have imported and used the fallback module",
-);
+pyodide.globals.set("_b3", bundleWith("def add(a, b):\n    return a + b\n"));
+assert.equal(pyodide.runPython("swap_app(_b3, generation=3)"), true, "multi-file bundle starts");
+assert.equal(pyodide.runPython("_state['app'].answer"), 42, "sibling Python module imported + used");
 
-// Editing the fallback must be picked up on the next swap (module purge).
-const fallback2 = "def add(a, b):\n    return a + b + 1\n";
-const multiBundle2 = JSON.stringify({
-  __tlp_files__: 1,
-  files: {
-    "app.py": multiApp,
-    "fastcode.py": fallback2,
-    "native/fastcode.c": "// irrelevant to the sim\n",
-  },
-});
-// carry=False: `answer` is scalar state, which a carrying swap would (by
-// design) migrate from the running instance and mask the re-import.
-pyodide.globals.set("_test_multi_bundle2", multiBundle2);
-assert.equal(
-  pyodide.runPython("swap_app(_test_multi_bundle2, carry=False, generation=4)"),
-  true,
-  "edited fallback should swap in",
-);
-assert.equal(
-  pyodide.runPython("_state['app'].answer"),
-  43,
-  "the edited fallback module must be re-imported, not served from sys.modules",
-);
+// Editing the module must be picked up on the next swap (module purge).
+// carry=False: `answer` is scalar state a carrying swap would migrate and mask.
+pyodide.globals.set("_b4", bundleWith("def add(a, b):\n    return a + b + 1\n"));
+assert.equal(pyodide.runPython("swap_app(_b4, carry=False, generation=4)"), true, "edited module swaps in");
+assert.equal(pyodide.runPython("_state['app'].answer"), 43, "edited module re-imported, not cached in sys.modules");
 
-// A C module WITHOUT a fallback: the stub's ImportError must reject the swap
-// (old app keeps running) and attribute the error to app.py's import line.
-const noFallbackBundle = JSON.stringify({
+// A C module whose .so has NOT been injected: import fails, swap rejected,
+// last good app kept (no twin, no stub). The page compiles the module and
+// injects it via install_native_module before the real swap.
+const cBundle = JSON.stringify({
   __tlp_files__: 1,
-  files: { "app.py": multiApp, "native/fastcode.c": "// no fallback\n" },
+  files: { "app.py": helperApp.replace("import helper", "import fastcode").replace("helper.add", "fastcode.add"),
+    "native/fastcode.c": "// compiled separately\n" },
 });
 appErrors.length = 0;
-pyodide.globals.set("_test_nofb_bundle", noFallbackBundle);
+pyodide.globals.set("_bc", cBundle);
 assert.equal(
-  pyodide.runPython("swap_app(_test_nofb_bundle, generation=5)"),
+  pyodide.runPython("swap_app(_bc, carry=False, generation=5)"),
   false,
-  "a C module without a fallback cannot run in the preview",
+  "a C module with no injected .so cannot run; swap rejected",
 );
-assert.equal(appErrors.length, 1);
-assert.match(appErrors[0].message, /C module/, "stub explains the situation");
-assert.match(appErrors[0].message, /fastcode\.py/, "stub suggests the fallback");
-assert.equal(appErrors[0].file, "app.py", "error pinned to app.py's import");
-assert.equal(
-  pyodide.runPython("_state['app'].answer"),
-  43,
-  "the previous good app must keep running after the rejected swap",
-);
+assert.equal(pyodide.runPython("_state['app'].answer"), 43, "last good app kept after rejected swap");
+assert.equal(appErrors.at(-1).file, "app.py", "error pinned to app.py's import line");
 
-// Runtime crash attribution: an error INSIDE the fallback module names it.
-const crashyFallback = "def add(a, b):\n    raise ValueError('boom from module')\n";
-const crashyBundle = JSON.stringify({
-  __tlp_files__: 1,
-  files: { "app.py": multiApp, "fastcode.py": crashyFallback },
-});
+// Runtime crash attribution: an error INSIDE a sibling Python module names it.
 appErrors.length = 0;
-pyodide.globals.set("_test_crashy_bundle", crashyBundle);
-assert.equal(
-  pyodide.runPython("swap_app(_test_crashy_bundle, generation=6)"),
-  false,
-  "constructor crash via the module rejects the swap",
-);
-assert.equal(appErrors[0].file, "fastcode.py", "error attributed to the module file");
-assert.equal(appErrors[0].line, 2, "at the raising line");
-
-// Fallback parity: the C module exports add+mul, the fallback only add.
-// The swap succeeds (preview runs what it has) but the drift is called out,
-// in both directions.
-const parityBundle = JSON.stringify({
-  __tlp_files__: 1,
-  files: {
-    "app.py": multiApp,
-    "fastcode.py": "def add(a, b):\n    return a + b\n\ndef only_here(x):\n    return x\n",
-    "native/fastcode.c":
-      "#include \"py/dynruntime.h\"\n" +
-      "// mp_store_global(MP_QSTR_add, ...); mp_store_global(MP_QSTR_mul, ...)\n" +
-      "mp_obj_t mpy_init(mp_obj_fun_bc_t *self, size_t n_args, size_t n_kw, mp_obj_t *args) {\n" +
-      "    MP_DYNRUNTIME_INIT_ENTRY\n" +
-      "    mp_store_global(MP_QSTR_add, MP_OBJ_FROM_PTR(&add_obj));\n" +
-      "    mp_store_global(MP_QSTR_mul, MP_OBJ_FROM_PTR(&mul_obj));\n" +
-      "    MP_DYNRUNTIME_INIT_EXIT\n" +
-      "}\n",
-  },
-});
-pyodide.globals.set("_test_parity_bundle", parityBundle);
-assert.equal(
-  pyodide.runPython("swap_app(_test_parity_bundle, carry=False, generation=7)"),
-  true,
-  "drifted fallback still runs in the preview",
-);
-const parityWarnings = pyodide.runPython(
-  "import json; json.dumps(_state['parity_warnings'])"
-);
-const warnings = JSON.parse(parityWarnings);
-assert.equal(warnings.length, 2, "both drift directions reported");
-assert.match(warnings[0], /missing mul/, "C-only export reported");
-assert.match(warnings[1], /only_here/, "fallback-only name reported");
-
-// The aligned demo-style project reports nothing.
-pyodide.globals.set("_test_clean_bundle", multiBundle);
-pyodide.runPython("swap_app(_test_clean_bundle, carry=False, generation=8)");
-assert.equal(
-  pyodide.runPython("len(_state['parity_warnings'])"),
-  0,
-  "aligned fallback yields no warnings",
-);
+pyodide.globals.set("_b6", bundleWith("def add(a, b):\n    raise ValueError('boom')\n"));
+assert.equal(pyodide.runPython("swap_app(_b6, carry=False, generation=6)"), false, "module crash rejects the swap");
+assert.equal(appErrors.at(-1).file, "helper.py", "error attributed to the module file");
+assert.equal(appErrors.at(-1).line, 2, "at the raising line");
 
 await pyodide.runPythonAsync(`
 _state["input_task"].cancel()
@@ -334,6 +250,5 @@ await asyncio.sleep(0)
 `);
 
 console.log("PASS: latest badge cold boot and transactional CAP rejection");
-console.log("PASS: multi-file bundles (fallback import, purge, stub, attribution)");
-console.log("PASS: fallback/C API-surface parity warnings");
+console.log("PASS: multi-file bundles (Python module import, purge, attribution)");
 process.exit(0);
