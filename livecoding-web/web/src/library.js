@@ -142,6 +142,7 @@ export async function initLibrary({
   onTitle,
   onPicked,
   onFlashRequest,
+  onReverted,
   setEditable = () => {},
   badge = null, // the on-badge ops from badge.js (readApps/readApp/saveToBadge)
 }) {
@@ -778,6 +779,7 @@ export async function initLibrary({
     setCode(state.baseline);
     updateToolbar();
     toast("back to the saved version");
+    onReverted?.();
   }
 
   // --- on the badge -------------------------------------------------------------

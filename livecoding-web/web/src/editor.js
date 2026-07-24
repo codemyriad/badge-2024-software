@@ -1,5 +1,6 @@
 // editor.js — live-editor pane: CodeMirror 6 + python + a house theme + lint +
-// scrubbable number literals (Bret Victor style drag-to-change).
+// scrubbable number literals (Bret Victor style drag-to-change) + Ctrl/Cmd+click
+// jump-to-definition.
 //
 // Verified against pinned versions:
 //   codemirror@6.0.2  @codemirror/state@6.7.1  @codemirror/view@6.43.5
@@ -7,13 +8,56 @@
 //   @codemirror/lang-python@6.2.1  @lezer/highlight@1.2.3
 
 import {basicSetup} from "codemirror";
-import {EditorView, ViewPlugin, Decoration, WidgetType, keymap} from "@codemirror/view";
+import {EditorView, ViewPlugin, Decoration, WidgetType, keymap, hoverTooltip} from "@codemirror/view";
 import {indentWithTab} from "@codemirror/commands";
-import {EditorState, Transaction, Compartment} from "@codemirror/state";
+import {EditorState, Transaction, Compartment, StateField, StateEffect, Prec} from "@codemirror/state";
 import {python, pythonLanguage} from "@codemirror/lang-python";
-import {syntaxTree, syntaxHighlighting, HighlightStyle} from "@codemirror/language";
+import {syntaxTree, ensureSyntaxTree, syntaxHighlighting, HighlightStyle, indentUnit} from "@codemirror/language";
+import {highlightSelectionMatches} from "@codemirror/search";
 import {tags as t} from "@lezer/highlight";
 import {setDiagnostics, lintGutter} from "@codemirror/lint";
+
+// ---------------------------------------------------------------------------
+// 0. Input hygiene
+//
+// Badge apps are 4-space Python (every bundled demo and the new-file
+// template), but CodeMirror's default indent unit is 2 — without this, Enter
+// after `def draw(self, ctx):` auto-indents to a level Python rejects.
+// ---------------------------------------------------------------------------
+
+export const houseIndent = indentUnit.of("    ");
+
+// Code arrives from chats, web pages and phone keyboards wearing typographic
+// clothes Python cannot parse: curly quotes, no-break spaces (invisible on
+// screen but a SyntaxError on a line that looks fine), zero-width characters,
+// and the real minus sign. Straighten them on paste/drop and, for phone
+// "smart punctuation" keyboards, as they are typed.
+const SUBS = [
+  [/[\u2018\u2019\u201a\u201b]/g, "'"], // curly single quotes
+  [/[\u201c\u201d\u201e\u201f]/g, '"'], // curly double quotes
+  [/[\u00a0\u2007\u202f]/g, " "], // no-break spaces: invisible SyntaxErrors
+  [/[\u200b\u200c\u200d\ufeff]/g, ""], // zero-width characters
+  [/\u2212/g, "-"], // the real minus sign
+];
+
+export function cleanPastedText(text) {
+  return SUBS.reduce((t, [re, replacement]) => t.replace(re, replacement), text);
+}
+
+const inputHygiene = [
+  EditorView.clipboardInputFilter.of(cleanPastedText),
+  EditorView.inputHandler.of((view, from, to, text) => {
+    if (view.composing) return false; // Never fight an IME mid-composition.
+    const clean = cleanPastedText(text);
+    if (clean === text) return false;
+    view.dispatch({
+      changes: {from, to, insert: clean},
+      selection: {anchor: from + clean.length},
+      userEvent: "input.type",
+    });
+    return true;
+  }),
+];
 
 // ---------------------------------------------------------------------------
 // 1. Tweakable number literals
@@ -1135,6 +1179,402 @@ export function badgeCompletions(context) {
 const badgeAutocomplete = pythonLanguage.data.of({ autocomplete: badgeCompletions });
 
 // ---------------------------------------------------------------------------
+// 1f. Hover docs
+//
+// The editor already knows every ctx method's signature and one-line doc
+// (CTX_MEMBERS above) — but only shows them while autocompleting. Hovering
+// ctx.arc in someone else's demo should teach the same thing. Hover never
+// fires on touch devices, so this degrades to nothing on phones.
+// ---------------------------------------------------------------------------
+
+// What the word at `pos` means, if the editor knows it: {from, to, title,
+// doc} or null. Pure and exported for the tests.
+export function badgeHoverInfo(state, pos) {
+  const tree = syntaxTree(state);
+  let node = tree.resolveInner(pos, 1);
+  const named = (n) => n.name === "PropertyName" || n.name === "VariableName";
+  if (!named(node)) node = tree.resolveInner(pos, -1);
+  if (!named(node)) return null;
+  const word = state.sliceDoc(node.from, node.to);
+  const span = {from: node.from, to: node.to};
+
+  if (node.name === "VariableName") {
+    if (word === "BUTTON_TYPES") {
+      return {...span, title: 'BUTTON_TYPES["<name>"]',
+              doc: "the six badge buttons: " + BUTTON_NAMES.join(", ")};
+    }
+    return null;
+  }
+
+  // A PropertyName: identify the receiver from the text before the dot.
+  const line = state.doc.lineAt(node.from);
+  const head = state.sliceDoc(line.from, node.from);
+  const onCtx = /(?:^|[^.\w])ctx\s*\.\s*$/.test(head) ||
+    /(?:^|[^.\w])ctx\b[^;#]*\)\s*\.\s*$/.test(head); // chained: drawing calls return self
+  if (onCtx) {
+    const member = CTX_MEMBERS.find((m) => m.label === word);
+    if (member) {
+      return {...span, title: "ctx." + member.label + (member.sig ?? ""), doc: member.doc};
+    }
+    if (CTX_CONSTANTS.includes(word)) {
+      return {...span, title: "ctx." + word, doc: "alignment/compositing constant"};
+    }
+    return null;
+  }
+  if (/(?:^|[^.\w])math\s*\.\s*$/.test(head) && MATH_MEMBERS.includes(word)) {
+    const constant = /^(pi|tau|e|inf|nan)$/.test(word);
+    return {...span, title: "math." + word + (constant ? "" : "(...)"),
+            doc: constant ? "maths constant" : "from Python's math module"};
+  }
+  if (/(?:^|[^.\w])tildagonos\s*\.\s*$/.test(head) && word === "leds") {
+    return {...span, title: "tildagonos.leds",
+            doc: "the 12 ring LEDs: leds[1..12] = (r, g, b) 0..255, then leds.write()"};
+  }
+  if (/tildagonos\s*\.\s*leds\s*\.\s*$/.test(head) && word === "write") {
+    return {...span, title: "tildagonos.leds.write()",
+            doc: "push the LED colours to the ring"};
+  }
+  return null;
+}
+
+const badgeDocsHover = [
+  hoverTooltip((view, pos) => {
+    const info = badgeHoverInfo(view.state, pos);
+    if (!info) return null;
+    return {
+      pos: info.from,
+      end: info.to,
+      above: true,
+      create() {
+        const dom = document.createElement("div");
+        dom.className = "cm-badge-doc";
+        dom.appendChild(document.createElement("div")).textContent = info.title;
+        dom.firstChild.className = "cm-badge-doc-title";
+        if (info.doc) {
+          const body = dom.appendChild(document.createElement("div"));
+          body.className = "cm-badge-doc-body";
+          body.textContent = info.doc;
+        }
+        return {dom};
+      },
+    };
+  }),
+  EditorView.baseTheme({
+    ".cm-badge-doc": {padding: "5px 8px", maxWidth: "340px"},
+    ".cm-badge-doc-title": {fontFamily: "inherit"},
+    ".cm-badge-doc-body": {opacity: "0.75", marginTop: "2px"},
+  }),
+];
+
+// ---------------------------------------------------------------------------
+// 1g. Ctrl/Cmd+click — jump to definition
+//
+// Hold Ctrl (Cmd on a Mac) and any identifier defined in this file gains an
+// underline; clicking it selects the definition and scrolls it into view.
+// Words in comments count too: the headers talk about GRID and SPEED, and a
+// reader should be able to follow the word straight to the code it names.
+//
+// Scope handling is exactly as deep as a one-file badge app needs: inside a
+// function, its own parameters and assignments win; otherwise the earliest
+// module-level def/class/assignment/import; `self.name` finds the attribute
+// assignment or the method definition. Clicking the definition itself is a
+// no-op rather than a jump in place.
+// ---------------------------------------------------------------------------
+
+// Parsing is lazy and viewport-driven, but a definition is as likely to live
+// off-screen as on; insist on a whole-document tree (cached after the first
+// call, so the per-mousemove cost is only paid once per edit).
+function fullTree(state) {
+  return ensureSyntaxTree(state, state.doc.length, 100) || syntaxTree(state);
+}
+
+// The identifier-shaped word at pos: a name token, an attribute name, or a
+// word inside a comment. Returns {from, to, text, self} or null; `self` marks
+// a `self.<word>` attribute reference.
+function wordAt(state, pos) {
+  const tree = fullTree(state);
+  const isName = (n) => n.name === "VariableName" || n.name === "PropertyName";
+  let node = tree.resolveInner(pos, 1);
+  if (!isName(node) && node.name !== "Comment") node = tree.resolveInner(pos, -1);
+  if (isName(node)) {
+    return {
+      from: node.from,
+      to: node.to,
+      text: state.sliceDoc(node.from, node.to),
+      self: node.name === "PropertyName" &&
+        state.sliceDoc(Math.max(0, node.from - 5), node.from) === "self.",
+    };
+  }
+  if (node.name !== "Comment") return null;
+  const text = state.sliceDoc(node.from, node.to);
+  for (const m of text.matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+    const from = node.from + m.index;
+    const to = from + m[0].length;
+    if (from <= pos && pos <= to) return {from, to, text: m[0], self: false};
+  }
+  return null;
+}
+
+// Where is the word at `pos` defined? Returns {word: {from, to}, def: {from,
+// to}} or null. Exported for the tests; the hover underline needs `word`, the
+// click needs `def`.
+export function jumpTargetAt(state, pos) {
+  const at = wordAt(state, pos);
+  if (!at) return null;
+  const word = at.text;
+  const tree = fullTree(state);
+
+  // The function whose body contains the click, for scope preference.
+  let scope = null;
+  for (let n = tree.resolveInner(at.from, 1); n; n = n.parent) {
+    if (n.name === "FunctionDefinition") {
+      scope = n;
+      break;
+    }
+  }
+  const enclosingFn = (node) => {
+    for (let n = node.parent; n; n = n.parent) {
+      if (n.name === "FunctionDefinition") return n;
+    }
+    return null;
+  };
+  // A name (possibly via self.attr or a tuple) left of an assignment's `=`.
+  const isAssignTarget = (node) => {
+    for (let n = node.parent; n; n = n.parent) {
+      if (n.name === "AssignStatement") {
+        const op = n.getChild("AssignOp");
+        return op ? node.to <= op.from : false;
+      }
+      if (n.name !== "TupleExpression" && n.name !== "ParenthesizedExpression" &&
+          n.name !== "MemberExpression") return false;
+    }
+    return false;
+  };
+
+  // First match in document order per slot; never the clicked span itself.
+  const spans = {param: null, local: null, module: null, any: null, attr: null};
+  const keep = (slot, from, to) => {
+    if (from === at.from && to === at.to) return;
+    if (!spans[slot]) spans[slot] = {from, to};
+  };
+
+  tree.cursor().iterate((c) => {
+    if (c.name === "VariableName") {
+      if (state.sliceDoc(c.from, c.to) !== word) return;
+      const node = c.node;
+      const parent = node.parent;
+      // SyntaxNode wrappers are re-created per walk, so compare positions —
+      // a FunctionDefinition is identified by where it starts, not by `===`.
+      const sameScope = (fn) => Boolean(fn && scope && fn.from === scope.from);
+      if (parent?.name === "ParamList") {
+        if (sameScope(enclosingFn(node))) keep("param", c.from, c.to);
+      } else if (parent?.name === "FunctionDefinition" ||
+                 parent?.name === "ClassDefinition") {
+        // Nesting under a class (a method) still reads as module-level here,
+        // so a prose mention of light_ring can reach the method.
+        keep(enclosingFn(parent) ? "any" : "module", c.from, c.to);
+      } else if (parent?.name === "ImportStatement") {
+        keep("module", c.from, c.to);
+      } else if (isAssignTarget(node)) {
+        const fn = enclosingFn(node);
+        if (sameScope(fn)) keep("local", c.from, c.to);
+        else if (!fn) keep("module", c.from, c.to);
+      }
+    } else if (c.name === "PropertyName" && at.self) {
+      if (state.sliceDoc(c.from, c.to) !== word) return;
+      if (state.sliceDoc(Math.max(0, c.from - 5), c.from) !== "self.") return;
+      // Only a plain `self.word = ...` defines; `+=` and reads mutate or use.
+      if (/^\s*=(?!=)/.test(state.sliceDoc(c.to, Math.min(state.doc.length, c.to + 4)))) {
+        keep("attr", c.from, c.to);
+      }
+    }
+  });
+
+  const def = at.self
+    ? spans.attr || spans.any || spans.module
+    : spans.param || spans.local || spans.module || spans.any;
+  return def ? {word: {from: at.from, to: at.to}, def} : null;
+}
+
+const setJumpTarget = StateEffect.define(); // {from, to} | null
+
+const jumpMark = Decoration.mark({class: "cm-jump"});
+
+const jumpTargetField = StateField.define({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setJumpTarget)) {
+        deco = e.value
+          ? Decoration.set([jumpMark.range(e.value.from, e.value.to)])
+          : Decoration.none;
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+// Underline the word under the pointer while Ctrl/Cmd is held and the word
+// has somewhere to go. Modifier and pointer both move independently, so both
+// kinds of event recompute the same answer.
+const jumpHover = ViewPlugin.fromClass(
+  class {
+    constructor(view) {
+      this.view = view;
+      this.mouse = null;
+      this.current = null;
+      this.onMove = (e) => {
+        this.mouse = {x: e.clientX, y: e.clientY};
+        this.refresh(e.ctrlKey || e.metaKey);
+      };
+      this.onKey = (e) => {
+        if (e.key === "Control" || e.key === "Meta") {
+          this.refresh(e.type === "keydown");
+        }
+      };
+      this.onLeave = () => {
+        this.mouse = null;
+        this.refresh(false);
+      };
+      this.onBlur = () => this.refresh(false);
+      view.contentDOM.addEventListener("mousemove", this.onMove);
+      view.contentDOM.addEventListener("mouseleave", this.onLeave);
+      window.addEventListener("keydown", this.onKey);
+      window.addEventListener("keyup", this.onKey);
+      window.addEventListener("blur", this.onBlur);
+    }
+    refresh(active) {
+      let span = null;
+      if (active && this.mouse) {
+        const pos = this.view.posAtCoords(this.mouse);
+        const target = pos == null ? null : jumpTargetAt(this.view.state, pos);
+        if (target) span = target.word;
+      }
+      const same = span && this.current
+        ? span.from === this.current.from && span.to === this.current.to
+        : span === this.current;
+      if (same) return;
+      this.current = span;
+      this.view.dispatch({effects: setJumpTarget.of(span)});
+    }
+    destroy() {
+      this.view.contentDOM.removeEventListener("mousemove", this.onMove);
+      this.view.contentDOM.removeEventListener("mouseleave", this.onLeave);
+      window.removeEventListener("keydown", this.onKey);
+      window.removeEventListener("keyup", this.onKey);
+      window.removeEventListener("blur", this.onBlur);
+    }
+  },
+);
+
+const jumpClick = EditorView.domEventHandlers({
+  mousedown(e, view) {
+    if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return false;
+    const pos = view.posAtCoords({x: e.clientX, y: e.clientY});
+    if (pos == null) return false;
+    const target = jumpTargetAt(view.state, pos);
+    if (!target) return false; // Plain Ctrl-click behaviour stays available.
+    performJump(view, target);
+    e.preventDefault();
+    return true;
+  },
+});
+
+const jumpTheme = EditorView.baseTheme({
+  ".cm-jump": {
+    textDecoration: "underline",
+    textUnderlineOffset: "2px",
+    cursor: "pointer",
+  },
+});
+
+// After a jump, the natural next wish is "take me back". Every Ctrl/Cmd+click
+// pushes where you came from; Escape returns there while the selection still
+// sits where the jump left it (peek-and-return), and Alt+ArrowLeft pops the
+// stack at any time. Both keys yield to their usual meanings otherwise.
+const pushJump = StateEffect.define({
+  map: (v, m) => ({
+    origin: {anchor: m.mapPos(v.origin.anchor), head: m.mapPos(v.origin.head)},
+    target: {from: m.mapPos(v.target.from), to: m.mapPos(v.target.to)},
+  }),
+});
+const popJump = StateEffect.define();
+
+export const jumpStack = StateField.define({
+  create: () => [],
+  update(stack, tr) {
+    if (tr.docChanged) {
+      stack = stack.map((e) => ({
+        origin: {
+          anchor: tr.changes.mapPos(e.origin.anchor),
+          head: tr.changes.mapPos(e.origin.head),
+        },
+        target: {from: tr.changes.mapPos(e.target.from), to: tr.changes.mapPos(e.target.to)},
+      }));
+    }
+    for (const e of tr.effects) {
+      if (e.is(pushJump)) stack = [...stack.slice(-19), e.value];
+      else if (e.is(popJump)) stack = stack.slice(0, -1);
+    }
+    return stack;
+  },
+});
+
+// Select the definition, remembering where we came from. `target` is an
+// EditorView in the click handler and a bare {state, dispatch} in the tests.
+export function performJump(target, jump) {
+  const origin = target.state.selection.main;
+  target.dispatch({
+    selection: {anchor: jump.def.from, head: jump.def.to},
+    effects: [
+      EditorView.scrollIntoView(jump.def.from, {y: "center"}),
+      pushJump.of({
+        origin: {anchor: origin.anchor, head: origin.head},
+        target: {from: jump.def.from, to: jump.def.to},
+      }),
+    ],
+    userEvent: "select.definition",
+  });
+}
+
+export function jumpBack(target) {
+  const stack = target.state.field(jumpStack, false);
+  if (!stack || !stack.length) return false;
+  const {origin} = stack[stack.length - 1];
+  target.dispatch({
+    selection: {anchor: origin.anchor, head: origin.head},
+    effects: [popJump.of(null), EditorView.scrollIntoView(origin.anchor, {y: "center"})],
+    userEvent: "select.jumpback",
+  });
+  return true;
+}
+
+export function escapeJumpBack(target) {
+  const stack = target.state.field(jumpStack, false);
+  if (!stack || !stack.length) return false;
+  const top = stack[stack.length - 1].target;
+  const sel = target.state.selection.main;
+  if (sel.from !== top.from || sel.to !== top.to) return false;
+  return jumpBack(target);
+}
+
+const jumpToDefinition = [
+  jumpTargetField,
+  jumpHover,
+  jumpClick,
+  jumpTheme,
+  jumpStack,
+  // High precedence beats the default Escape/Alt-ArrowLeft bindings, but the
+  // completion popup's own Escape still wins — it binds at highest.
+  Prec.high(keymap.of([
+    {key: "Escape", run: escapeJumpBack},
+    {key: "Alt-ArrowLeft", run: jumpBack},
+  ])),
+];
+
+// ---------------------------------------------------------------------------
 // 2. Theme — the redesign's code area: #161616, IBM Plex Mono 13.5/1.62,
 // 44px right-aligned gutter, and its syntax palette.
 // ---------------------------------------------------------------------------
@@ -1167,6 +1607,8 @@ const playgroundTheme = EditorView.theme({
     outline: "none",
   },
   ".cm-selectionMatch": {backgroundColor: "rgba(255, 255, 255, 0.08)"},
+  // Only the echoes of the word under the caret glow, not the word itself.
+  ".cm-selectionMatch-main": {backgroundColor: "transparent"},
   ".cm-foldPlaceholder": {
     backgroundColor: "#232323",
     border: "none",
@@ -1246,7 +1688,13 @@ export function createEditor({
     editableComp.of([]),
     basicSetup,
     python(),
+    houseIndent,
+    inputHygiene,
+    // A caret resting in a name lights its other occurrences; basicSetup's
+    // instance only highlights selections, and the two merge cleanly.
+    highlightSelectionMatches({highlightWordAroundCursor: true}),
     badgeAutocomplete,
+    badgeDocsHover,
     // Tab indents (Shift-Tab dedents) instead of moving focus — this is
     // a code editor; Esc then Tab still escapes for keyboard users.
     keymap.of([indentWithTab]),
@@ -1257,6 +1705,7 @@ export function createEditor({
     colorSwatches,
     pickGroups,
     boolToggles,
+    jumpToDefinition,
     EditorView.updateListener.of((update) => {
       if (!update.docChanged) return;
       const source = update.state.doc.toString();

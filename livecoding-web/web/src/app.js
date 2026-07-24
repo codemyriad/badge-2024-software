@@ -991,7 +991,18 @@ async function main() {
   // without firing a `connect` event — re-derive the pill's state on close.
   $("#flash-dialog").addEventListener("close", () => device.refresh());
   $("#badge-dialog").addEventListener("close", () => device.refresh());
-  bindChrome({ newSnippet: () => library?.switchTo({ kind: "new" }) });
+  // The pitch is "the badge redraws as you type", so every explicit route
+  // into a document must land the caret in the code. Fine pointers only: on
+  // touch, focusing would pop the on-screen keyboard over the badge.
+  const focusCode = () => {
+    if (matchMedia("(pointer: fine)").matches) editor?.focus();
+  };
+  bindChrome({
+    newSnippet: async () => {
+      await library?.switchTo({ kind: "new" });
+      focusCode();
+    },
+  });
 
   const editorHost = $("#editor");
   const editorPane = $("#editor-pane");
@@ -1047,8 +1058,14 @@ async function main() {
       document.title = `${name} · Tildagon live badge editor`;
     },
     // Picking a card loads it AND closes the drawer, so the code and badge are
-    // immediately front and centre.
-    onPicked: () => setDrawer(false),
+    // immediately front and centre — with the caret already in the code.
+    onPicked: () => {
+      setDrawer(false);
+      focusCode();
+    },
+    // Reverting hides the revert button under the pointer, which would drop
+    // focus on the body; give it to the code instead.
+    onReverted: focusCode,
     onFlashRequest: async (ref) => {
       // Cards are clickable while the first demo is still loading; until
       // library/flash exist there is nothing to flash yet.
@@ -1060,6 +1077,9 @@ async function main() {
   });
   editorPane.removeAttribute("aria-busy");
   editorPane.inert = drawerIsOpen();
+  // Ready to type on arrival — but never steal a focus the user has already
+  // placed somewhere (the guard also skips the drawer's search field).
+  if (document.activeElement === document.body) focusCode();
 
   flash = initFlash({
     getCode: () => editor.state.doc.toString(),
