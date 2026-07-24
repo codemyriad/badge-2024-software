@@ -15,9 +15,9 @@ import {
   cModules,
   pyModules,
   badgePyFiles,
+  moduleNameConflicts,
   mainSource,
   cModuleTemplate,
-  pyFallbackTemplate,
 } from "./src/files.js";
 import * as store from "./src/store.js";
 import {
@@ -37,17 +37,18 @@ assert.equal(makeBundle({ [MAIN_FILE]: plain }), plain);
 assert.equal(isBundle(plain), false);
 assert.deepEqual(parseBundle(plain), { [MAIN_FILE]: plain });
 
-// Multi-file round trip, stable ordering.
+// Multi-file round trip, stable ordering. A C module + a distinct Python
+// helper (no name clash — a .py can't share a name with a C module).
 const files = {
   "native/fastcode.c": "// c\n",
   [MAIN_FILE]: "import fastcode\n",
-  "fastcode.py": "def add(a, b):\n    return a + b\n",
+  "helper.py": "def add(a, b):\n    return a + b\n",
 };
 const bundle = makeBundle(files);
 assert.ok(isBundle(bundle));
 assert.deepEqual(parseBundle(bundle), files);
 assert.equal(makeBundle(parseBundle(bundle)), bundle, "round trip is stable");
-assert.deepEqual(listFiles(files), [MAIN_FILE, "fastcode.py", "native/fastcode.c"]);
+assert.deepEqual(listFiles(files), [MAIN_FILE, "helper.py", "native/fastcode.c"]);
 
 // Malformed JSON degrades to a one-file project holding the raw text.
 const mangled = '{"__tlp_files__": 1, "files": {'; // truncated
@@ -96,29 +97,32 @@ for (const bad of [
 // --- project structure helpers ---------------------------------------------------
 
 assert.deepEqual(cModules(files), [{ name: "fastcode", path: "native/fastcode.c" }]);
-assert.deepEqual(pyModules(files), [{ name: "fastcode", path: "fastcode.py" }]);
+assert.deepEqual(pyModules(files), [{ name: "helper", path: "helper.py" }]);
 assert.equal(mainSource(files), "import fastcode\n");
 
-// badgePyFiles excludes the C module's .py fallback (MicroPython would prefer
-// .py over .mpy and silently shadow the native build) but keeps real modules.
-const withHelper = { ...files, "helpers.py": "X = 1\n" };
+// badgePyFiles = app.py + real Python modules (no twins exist any more).
+assert.deepEqual(badgePyFiles(files).map((f) => f.name), [MAIN_FILE, "helper.py"]);
+
+// A .py module may NOT share a name with a C module (it would shadow the
+// compiled .mpy on the badge and both claim `import <name>`).
+assert.deepEqual(moduleNameConflicts(files), [], "distinct names: no conflict");
 assert.deepEqual(
-  badgePyFiles(withHelper).map((f) => f.name),
-  [MAIN_FILE, "helpers.py"]
+  moduleNameConflicts({ [MAIN_FILE]: "", "native/fastcode.c": "", "fastcode.py": "" }),
+  ["fastcode"],
+  "a .py sharing a C module's name is a conflict"
 );
 
-// Templates: correct import name, v1.28 mpy_init signature, fallback parity.
+// Template: correct import name, v1.28 mpy_init signature.
 const tpl = cModuleTemplate("fastcode");
 assert.match(tpl, /native\/fastcode\.c/);
 assert.match(tpl, /mp_obj_t mpy_init\(mp_obj_fun_bc_t \*self/);
 assert.match(tpl, /MP_DYNRUNTIME_INIT_ENTRY/);
-assert.match(pyFallbackTemplate("fastcode"), /def add\(a, b\):/);
 
 // --- store: multi-file snippets + drafts round trip --------------------------------
 
 const snip = store.saveSnippet({ name: "with c", code: bundle });
 assert.equal(snip.code, "import fastcode\n", "storage keeps app.py in .code");
-assert.deepEqual(Object.keys(snip.files).sort(), ["fastcode.py", "native/fastcode.c"]);
+assert.deepEqual(Object.keys(snip.files).sort(), ["helper.py", "native/fastcode.c"]);
 assert.equal(store.snippetBundle(store.getSnippet(snip.id)), bundle);
 
 // Plain snippets don't grow a files field (legacy shape preserved).

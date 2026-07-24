@@ -1,8 +1,8 @@
-# fastcode (16) -- Part of this app is C. The badge imports fastcode.mpy, a
-# native module compiled from native/fastcode.c -- no firmware rebuild, no
-# reflashing. The browser preview runs the plain-Python fallback fastcode.py
-# (a browser can't execute ESP32-S3 machine code); same functions, same
-# answers, so what you see is what the badge computes.
+# fastcode (16) -- Part of this app is C. native/fastcode.c compiles to a
+# MicroPython native module (fastcode.mpy) the badge imports at runtime -- no
+# firmware rebuild, no reflashing. The live preview runs that SAME C, compiled
+# to WebAssembly, so what you see as you type is your real C -- 42 is computed
+# in C both here and on the badge.
 #
 # BUTTONS   CONFIRM rolls new numbers · CANCEL exits (on a real badge)
 

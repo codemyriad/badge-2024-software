@@ -334,6 +334,8 @@ node_modules/.bin/esbuild src/sim-worker.js --bundle --format=esm --minify --tar
   --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/sim-worker.js"
 node_modules/.bin/esbuild src/clang-worker.js --bundle --format=esm --minify --target=es2020 \
   --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/clang-worker.js"
+node_modules/.bin/esbuild src/preview-worker.js --bundle --format=esm --minify --target=es2020 \
+  --define:__BUILD_ID__="\"$BUILD_ID\"" --outfile="$DIST/preview-worker.js"
 
 # --- 4b. mpy-cross (wasm) --------------------------------------------------------
 # The npm package ships a CommonJS wrapper + Emscripten UMD glue; esbuild
