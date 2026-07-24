@@ -1255,55 +1255,61 @@ function nativeArtifactsForInstall() {
   return { needed: true, files: null };
 }
 
-// The explanatory line under the tabs whenever the project has C modules:
-// what the active file becomes, where it runs, and the build state.
+// The status line under the tabs while editing a C module: only what's
+// actionable — how the live compile is going, and the badge-build state.
+// No prose about what a C module is (that's the ? panel's job).
 function updateFileHint() {
   const hint = $("#file-hint");
   if (!hint) return;
-  const files = project.files;
-  const mods = cModules(files);
   const cMod = /^native\/([^/]+)\.c$/.exec(project.active);
-  if (!cMod && !mods.length) {
+  // Contextual to the C file you're editing; app.py has the run-dot instead.
+  if (!cMod) {
     hint.hidden = true;
     return;
   }
 
-  let explain = "";
-  if (cMod) {
-    const name = cMod[1];
-    explain =
-      `C module: this <b>same C</b> runs in the preview (compiled to WebAssembly) ` +
-      `and on the badge (<code>import ${name}</code>, a native <b>${name}.mpy</b>). `;
-    // The live preview-compile status (what the user sees run as they type).
-    const ps = nativePreviewStatus.get(editorSrc);
-    if (ps === "building") {
-      explain += `<span class="build-busy">${nativePreviewNote || "compiling for preview…"}</span> `;
-    } else if (ps === "failed") {
-      explain += `<span class="build-err">✗ doesn't compile — see the marked line</span> `;
-    } else if (ps === "unavailable") {
-      explain += `<span class="build-err">in-browser preview compiler not enabled here</span> `;
-    } else if (nativePreviewCache.has(editorSrc)) {
-      explain += `<span class="build-ok">✓ running in the preview</span> `;
-    }
+  const chips = [];
+
+  // A compile error pinned to THIS file is the render-stable "broken" signal
+  // (it survives the debounced badge-build refresh that the raw preview
+  // status races with).
+  const brokenHere =
+    diagnosticKind === "compile" &&
+    diagnosticFile === project.active &&
+    diagnosticSrc === editorSrc;
+
+  // Live preview compile — the thing that changes as you type.
+  const ps = nativePreviewStatus.get(editorSrc);
+  if (brokenHere) {
+    chips.push(`<span class="build-err">✗ won't compile — line ${diagnosticLine ?? "?"}</span>`);
+  } else if (ps === "building") {
+    chips.push(`<span class="build-busy">${nativePreviewNote || "compiling…"}</span>`);
+  } else if (ps === "unavailable") {
+    chips.push(`<span class="build-err">preview compiler unavailable</span>`);
+  } else if (nativePreviewCache.has(editorSrc)) {
+    chips.push(`<span class="build-ok">✓ live in the preview</span>`);
   }
 
-  // Badge build status (the "build for badge" / flash path).
-  let buildHtml = "";
-  const s = nativeBuild.status;
+  // Badge build — only surfaced as an action or a result, never as filler.
+  // Skip it while the code doesn't compile: fix the error first.
+  const s = brokenHere ? "checking" : nativeBuild.status;
   if (s === "built") {
-    const src = nativeBuild.source === "cache" ? "cached" : nativeBuild.source;
-    buildHtml = `<span class="build-ok">✓ built for badge (${src})</span>`;
-  } else if (s === "building" || s === "checking") {
-    buildHtml = `<span class="build-busy">${s === "building" ? (nativeBuild.note || "building for badge…") : "checking…"}</span>`;
+    chips.push(`<span class="build-ok">✓ built for badge</span>`);
+  } else if (s === "building") {
+    chips.push(`<span class="build-busy">${nativeBuild.note || "building for badge…"}</span>`);
   } else if (s === "failed") {
-    buildHtml = `<span class="build-err">✗ badge build failed — see the console</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
+    chips.push(`<span class="build-err">✗ badge build failed</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`);
   } else if (s === "unavailable") {
-    buildHtml = `<span class="build-err">no badge compiler reachable</span> <button id="btn-native-build" class="tbtn build-btn">retry</button>`;
-  } else if (mods.length) {
-    buildHtml = `<span class="build-todo">not built for badge yet</span> <button id="btn-native-build" class="tbtn build-btn">build for badge</button>`;
+    chips.push(`<button id="btn-native-build" class="tbtn build-btn">build for badge</button>`);
+  } else if (s !== "checking") {
+    chips.push(`<button id="btn-native-build" class="tbtn build-btn">build for badge</button>`);
   }
 
-  hint.innerHTML = explain + buildHtml;
+  if (!chips.length) {
+    hint.hidden = true;
+    return;
+  }
+  hint.innerHTML = chips.join(`<span class="hint-sep">·</span>`);
   hint.hidden = false;
   $("#btn-native-build")?.addEventListener("click", () => void runNativeBuild());
 }
