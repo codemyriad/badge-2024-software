@@ -199,34 +199,38 @@ export function ensureImportShim(appSource) {
 // mpy_init signature matches py/dynruntime.h in MicroPython v1.28 (the badge
 // firmware pin) — older 0-arg examples found online will not build.
 export function cModuleTemplate(name) {
-  return `// native/${name}.c — a C module for the badge (ESP32-S3).
+  return `// native/${name}.c — write a function in C, call it from Python:
 //
-// Compiles to ${name}.mpy, a MicroPython *dynamic native module*: it ships
-// inside your app and loads at import time — no firmware rebuild, no
-// reflashing. On the badge:   import ${name}
+//     import ${name}
+//     ${name}.add(20, 22)      # -> 42
 //
-// The live preview runs this SAME C code: the editor compiles it to
-// WebAssembly and imports it, so what you see as you type is your real C,
-// not a stand-in. (Integers are 32-bit here just like on the badge.)
-//
-// You write against py/dynruntime.h (a small, stable subset of the
-// MicroPython C API): integers, floats, strings, bytes, buffers, exceptions.
-// No ESP-IDF calls, no arbitrary libc — see the docs panel for what's in.
+// Adding a function is two steps: write it, then register it in mpy_init()
+// at the bottom. The 'add' below is the worked example — copy it. Values
+// cross the boundary as mp_obj_t; the mp_* helpers convert to and from C.
+// You have ints (32-bit, like the badge), floats, str, bytes, buffers and
+// exceptions — see the ? panel for the whole list.
 
 #include "py/dynruntime.h"
 
-// add(a, b): the classic. Replace with something worth doing in C.
+// Step 1 — the function. Args arrive as mp_obj_t; unwrap to C, do the work,
+// wrap the result back up.
 static mp_obj_t ${name}_add(mp_obj_t a_obj, mp_obj_t b_obj) {
-    mp_int_t a = mp_obj_get_int(a_obj);
+    mp_int_t a = mp_obj_get_int(a_obj);   // Python int -> C int
     mp_int_t b = mp_obj_get_int(b_obj);
-    return mp_obj_new_int(a + b);
+    return mp_obj_new_int(a + b);         // C int -> Python int
 }
+// Make it callable from Python. The _2 is how many arguments it takes
+// (there's _0, _1, _2, _3, and _VAR for a variable number).
 static MP_DEFINE_CONST_FUN_OBJ_2(${name}_add_obj, ${name}_add);
 
-// Called once at import: register everything the module exports.
+// Step 2 — mpy_init() runs once, when Python imports the module. Keep the
+// ENTRY/EXIT lines and the signature exactly as-is (that's the required
+// frame). In between, add one line per function you want to expose:
+//     mp_store_global(MP_QSTR_<python_name>, MP_OBJ_FROM_PTR(&<your_obj>));
 mp_obj_t mpy_init(mp_obj_fun_bc_t *self, size_t n_args, size_t n_kw, mp_obj_t *args) {
     MP_DYNRUNTIME_INIT_ENTRY
 
+    // exposes it as ${name}.add
     mp_store_global(MP_QSTR_add, MP_OBJ_FROM_PTR(&${name}_add_obj));
 
     MP_DYNRUNTIME_INIT_EXIT
