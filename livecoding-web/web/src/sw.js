@@ -35,14 +35,28 @@ const ROOT_FILES = ["./", "./index.html", "./build-info.json"];
 
 const scopeUrl = (path) => new URL(path, self.registration.scope).href;
 
+// The mutable entry points (index.html, build-info.json) live at a fixed URL
+// and change every deploy, so they must be fetched bypassing the browser's
+// HTTP cache — otherwise a stale copy from an earlier visit gets captured
+// into this build's cache and served as the offline fallback.
+const freshRequest = (url) => new Request(url, { cache: "reload" });
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CORE_CACHE);
-      // Root entry points first: if the network dies mid-install the next
-      // attempt restarts cleanly (install is atomic — a partial cache is
-      // discarded with the failed worker).
-      await cache.addAll(ROOT_FILES.map(scopeUrl));
+      // Root entry points first (network-fresh): if the network dies
+      // mid-install the next attempt restarts cleanly (install is atomic —
+      // a partial cache is discarded with the failed worker).
+      await Promise.all(
+        ROOT_FILES.map(async (path) => {
+          const resp = await fetch(freshRequest(scopeUrl(path)));
+          if (!resp.ok) throw new Error(`precache ${path}: HTTP ${resp.status}`);
+          await cache.put(scopeUrl(path), resp);
+        })
+      );
+      // Immutable build assets: the default HTTP cache is fine (content is
+      // content-addressed under builds/<id>/).
       await cache.addAll(ASSETS.map((p) => scopeUrl(ASSET_PREFIX + p)));
     })()
   );
@@ -68,9 +82,9 @@ self.addEventListener("message", (event) => {
 async function networkFirst(request, fallbackPath) {
   const cache = await caches.open(CORE_CACHE);
   try {
-    const fresh = await fetch(request);
-    // Keep the offline copy of the entry points current (a deploy changes
-    // them at the root without changing their URL).
+    // Bypass the HTTP cache for these always-fresh entry points, so a stale
+    // browser-cached copy can neither be served nor poison the offline cache.
+    const fresh = await fetch(fallbackPath ? freshRequest(request.url) : request);
     if (fresh.ok && fallbackPath) await cache.put(scopeUrl(fallbackPath), fresh.clone());
     return fresh;
   } catch (err) {
