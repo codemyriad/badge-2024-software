@@ -1,0 +1,54 @@
+diff --git a/ports/esp32/esp32_common.cmake b/ports/esp32/esp32_common.cmake
+index b71fc2437..699819d7e 100644
+--- a/ports/esp32/esp32_common.cmake
++++ b/ports/esp32/esp32_common.cmake
+@@ -161,6 +161,17 @@ list(APPEND MICROPY_SOURCE_QSTR
+ )
+ 
+ list(APPEND IDF_COMPONENTS
++    # Tildagon badge components: IDF collects component requirements in an
++    # isolated cmake subprocess where neither project-scope variables nor
++    # the CMake cache exist, so the board's own IDF_COMPONENTS never
++    # reaches this file there - the extras must be literal here.
++    ctx
++    st3m
++    flow3r_bmi270
++    flow3r_bsp
++    tildagon
++    esp_https_ota
++    wpa_supplicant
+     app_update
+     bootloader_support
+     bt
+diff --git a/ports/esp32/lockfiles/dependencies.lock.esp32s3 b/ports/esp32/lockfiles/dependencies.lock.esp32s3
+index f0376c9a8..1b4193610 100644
+--- a/ports/esp32/lockfiles/dependencies.lock.esp32s3
++++ b/ports/esp32/lockfiles/dependencies.lock.esp32s3
+@@ -9,6 +9,16 @@ dependencies:
+       registry_url: https://components.espressif.com/
+       type: service
+     version: 1.1.0
++  espressif/nghttp:
++    component_hash: e0429dc6ecf6fdfab077a52c3eb5846c1c4a4a6d969633e8d1227b438b78530a
++    dependencies:
++    - name: idf
++      require: private
++      version: '>=5.0'
++    source:
++      registry_url: https://components.espressif.com/
++      type: service
++    version: 1.69.0
+   espressif/tinyusb:
+     component_hash: ee1c962cff61eb975d508258d509974d58031cc27ff0d6c4117a67a613a49594
+     dependencies:
+@@ -30,8 +40,9 @@ dependencies:
+     version: 5.5.1
+ direct_dependencies:
+ - espressif/mdns
++- espressif/nghttp
+ - espressif/tinyusb
+ - idf
+-manifest_hash: 40b684ab14058130e675aab422296e4ad9d87ee39c5aa46d7b3df55c245e14f5
++manifest_hash: 5bccb97df274f5e6f76a77dcca91d362a813714cb0df87a5bb331d9959a9cd3a
+ target: esp32s3
+ version: 2.0.0

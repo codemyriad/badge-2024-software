@@ -2,7 +2,10 @@ set(IDF_TARGET esp32s3)
 
 cmake_policy(SET CMP0152 OLD)
 
-# Additional IDF components
+# Additional IDF components. CACHE INTERNAL: this file is included at
+# project scope, but the MicroPython 1.28 build consumes IDF_COMPONENTS in
+# the main component's scope - a plain set() never reaches it and the ctx,
+# st3m and wpa_supplicant headers silently vanish from main's REQUIRES.
 set(IDF_COMPONENTS
     ctx
     st3m
@@ -11,6 +14,7 @@ set(IDF_COMPONENTS
     tildagon
     esp_https_ota
     wpa_supplicant
+    CACHE INTERNAL "extra tildagon IDF components"
 )
 
 if(NOT GIT_FOUND)
