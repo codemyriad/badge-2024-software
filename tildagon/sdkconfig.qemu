@@ -1,0 +1,6 @@
+# QEMU-variant flash settings: the emulated SPI flash chip supports plain
+# DIO at 40 MHz and no High Performance Mode probing. Hardware builds keep
+# the fast settings; this file is only pulled in by BOARD_VARIANT=QEMU.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_SPI_FLASH_HPM_DIS=y
