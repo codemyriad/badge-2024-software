@@ -427,7 +427,10 @@ MP_DEFINE_CONST_FUN_OBJ_3(mp_ctx_in_fill_obj, mp_ctx_in_fill);
 
 static mp_obj_t mp_ctx_texture(size_t n_args, const mp_obj_t *args) {
     mp_buffer_info_t buffer_info;
-    assert(n_args == 7);
+    // NOTE: no assert on n_args here. The function is registered
+    // VAR_BETWEEN(6, 6) so n_args is always 6 (self + 5). A previous
+    // assert(n_args == 7) meant every ctx.texture() call aborted the chip
+    // on any build with assertions enabled - i.e. all release firmware.
     mp_ctx_obj_t *self = MP_OBJ_TO_PTR(args[0]);
 
     if (!mp_get_buffer(args[1], &buffer_info, MP_BUFFER_READ)) {
@@ -437,6 +440,12 @@ static mp_obj_t mp_ctx_texture(size_t n_args, const mp_obj_t *args) {
     int width = mp_obj_get_int(args[3]);
     int height = mp_obj_get_int(args[4]);
     int stride = mp_obj_get_int(args[5]);
+    if (width <= 0 || height <= 0 || stride <= 0
+        || buffer_info.len < (size_t)stride * (size_t)height) {
+        // ctx reads stride*height bytes from the buffer; a short buffer
+        // means reading (and later blitting) adjacent heap contents.
+        mp_raise_ValueError(MP_ERROR_TEXT("texture buffer too small"));
+    }
     ctx_define_texture(self->ctx, NULL, width, height, stride, format,
                        buffer_info.buf, NULL);
     return args[0];
